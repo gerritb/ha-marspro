@@ -7,6 +7,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.entity import DeviceInfo
 from .const import DOMAIN, ACTUATORS_IHUB10, ACTUATORS_CB43, DEVICE_IHUB10, DEVICE_CB43
 from .actuators import async_set_config_field
+from .entity import MarsProEntity
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -29,7 +30,7 @@ async def async_setup_entry(
     async_add_entities(entities)
 
 
-class MarsProLight(LightEntity):
+class MarsProLight(MarsProEntity, LightEntity):
     """Dimmable light (RJ12 / 0-10V)."""
 
     _attr_color_mode = ColorMode.BRIGHTNESS
@@ -84,11 +85,16 @@ class MarsProLight(LightEntity):
 
         async def _do_send():
             self._last_sent_level = new_level
-            await async_set_config_field(
+            # Debounced: this runs in a background task after the service call
+            # returned, so an exception would only surface as an unhandled-task
+            # traceback. Log it plainly instead.
+            if not await async_set_config_field(
                 self.hass, self._state, self._serial, self._model,
                 ["device", self._actuator],
                 {"mOnOff": 1, "mLevel": new_level},
-            )
+            ):
+                _LOGGER.warning("Mars Pro: brightness for %s was not sent "
+                                "(no MQTT connection)", self.name)
 
         self._debounce = self.hass.loop.call_later(0.5,
             lambda: self.hass.async_create_task(_do_send()))
@@ -96,9 +102,9 @@ class MarsProLight(LightEntity):
     async def async_turn_off(self, **kwargs):
         # Off is expressed by the *absence* of mOnOff on this platform, so that
         # field is dropped while every other field of the object is preserved.
-        await async_set_config_field(
+        self._check_sent(await async_set_config_field(
             self.hass, self._state, self._serial, self._model,
             ["device", self._actuator],
             {"mLevel": 0},
             drop=("mOnOff",),
-        )
+        ))

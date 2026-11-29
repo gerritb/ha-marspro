@@ -8,6 +8,13 @@
                     "email": "Email",
                     "password": "Password"
                 }
+            },
+            "reauth_confirm": {
+                "title": "Mars Pro — sign in again",
+                "description": "Mars Pro rejected the saved password for {email}. Enter the current password of this account.",
+                "data": {
+                    "password": "Password"
+                }
             }
         },
         "error": {
@@ -17,7 +24,22 @@
             "unknown": "Unexpected error occurred."
         },
         "abort": {
-            "already_configured": "This account is already configured."
+            "already_configured": "This account is already configured.",
+            "reauth_successful": "The password was updated and the integration reloaded."
+        }
+    },
+    "options": {
+        "step": {
+            "init": {
+                "title": "Mars Pro options",
+                "description": "Optional: an external heater thermostat (e.g. a Generic Thermostat). It is set to the controller's temperature target (day or night), so the tent is heated to that target; the blower only cools above target + the controller's temperature deadband.",
+                "data": {
+                    "heater_entity": "Heater thermostat"
+                },
+                "data_description": {
+                    "heater_entity": "Leave empty for no heater coordination. Only the setpoint is changed, never the heater's mode."
+                }
+            }
         }
     }
 }

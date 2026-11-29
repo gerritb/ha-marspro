@@ -38,7 +38,7 @@ ACTUATOR_HINTS = {
     "light": "light entity (on/off + brightness 0-100 via mLevel)",
     "light2": "light entity (second dimmer channel)",
     "blower": "fan entity (inline blower)",
-    "fan": "fan entity (oscillating fan)",
+    "fan": "fan entity (oscillating fan; speed, 0/45/90° angle, natural wind)",
     "heater": "switch entity",
     "humidifier": "switch entity",
     "dehumidifier": "switch entity",

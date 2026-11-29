@@ -8,6 +8,13 @@
                     "email": "E-mail",
                     "password": "Mot de passe"
                 }
+            },
+            "reauth_confirm": {
+                "title": "Mars Pro — reconnexion",
+                "description": "Mars Pro a refusé le mot de passe enregistré pour {email}. Saisissez le mot de passe actuel de ce compte.",
+                "data": {
+                    "password": "Mot de passe"
+                }
             }
         },
         "error": {
@@ -17,7 +24,22 @@
             "unknown": "Une erreur inattendue est survenue."
         },
         "abort": {
-            "already_configured": "Ce compte est déjà configuré."
+            "already_configured": "Ce compte est déjà configuré.",
+            "reauth_successful": "Le mot de passe a été mis à jour et l'intégration rechargée."
+        }
+    },
+    "options": {
+        "step": {
+            "init": {
+                "title": "Options Mars Pro",
+                "description": "Facultatif : un thermostat de chauffage externe (par ex. un Generic Thermostat). Il reçoit la cible de température du contrôleur (jour ou nuit) : la tente est chauffée jusqu'à cette cible, l'extracteur ne refroidit qu'au-dessus de cible + bande morte du contrôleur.",
+                "data": {
+                    "heater_entity": "Thermostat du chauffage"
+                },
+                "data_description": {
+                    "heater_entity": "Laisser vide pour ne pas coordonner de chauffage. Seule la consigne est modifiée, jamais le mode du chauffage."
+                }
+            }
         }
     }
 }

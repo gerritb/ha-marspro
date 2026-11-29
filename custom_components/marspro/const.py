@@ -105,6 +105,81 @@ ACTUATORS_CB43 = {
 # block and would wipe the neighbouring channels' settings.
 PS4_OUTPUTS = ("O1", "O2", "O3", "O4")
 
+# Oscillating fan options. `shakeLevel` is presence-encoded: 5 = 45°, 10 = 90°,
+# and "off" means the field is dropped (not written as 0). `natural` is likewise
+# present (=1) when natural-wind mode is on, and absent when off. Both live in
+# `configFile.device.fan`; the live `getDevSta` frame does not carry them.
+# Source: iClint/MarsHydroAPIDocs (Controller 43, firmware 4.4).
+FAN_ANGLE_OFF = "Off"
+FAN_ANGLE_45 = "45°"
+FAN_ANGLE_90 = "90°"
+FAN_ANGLE_OPTIONS = (FAN_ANGLE_OFF, FAN_ANGLE_45, FAN_ANGLE_90)
+FAN_ANGLE_TO_SHAKE = {FAN_ANGLE_45: 5, FAN_ANGLE_90: 10}
+FAN_SHAKE_TO_ANGLE = {5: FAN_ANGLE_45, 10: FAN_ANGLE_90}
+FAN_PRESET_NORMAL = "Normal"
+FAN_PRESET_NATURAL = "Natural Wind"
+FAN_PRESETS = (FAN_PRESET_NORMAL, FAN_PRESET_NATURAL)
+
+# ---------------------------------------------------------------------------
+# Day/night climate targets (configFile.target)
+# ---------------------------------------------------------------------------
+# The controller regulates to these setpoints when an actuator is in an
+# environmental mode; Home Assistant only writes the setpoints and the mode,
+# the regulation itself stays on the device.
+# `dayTime.startTime`/`endTime` are seconds since local midnight; outside that
+# window the `*Night` targets apply. `deadband` is the hysteresis around each
+# target. Source: iClint/MarsHydroAPIDocs, configFile.target.
+TARGET_SECTION = "target"
+
+# Actuator modes. Manual = the `modeType` field is dropped, never written as 0.
+MODE_MANUAL = "Manual"
+FAN_MODE_OPTIONS = (
+    MODE_MANUAL,
+    "Timer",
+    "Cycle",
+    "Temp only",
+    "Humidity only",
+    "Temp priority",
+    "Humidity priority",
+    "Temp & Humidity",
+)
+FAN_MODE_TO_VALUE = {
+    "Timer": 1,
+    "Cycle": 2,
+    "Temp only": 3,
+    "Humidity only": 4,
+    "Temp priority": 7,
+    "Humidity priority": 8,
+    "Temp & Humidity": 13,
+}
+FAN_VALUE_TO_MODE = {value: label for label, value in FAN_MODE_TO_VALUE.items()}
+
+SOCKET_MODE_OPTIONS = (MODE_MANUAL, "Environmental")
+SOCKET_MODE_TO_VALUE = {"Environmental": 4}
+SOCKET_VALUE_TO_MODE = {4: "Environmental"}
+
+# Actuators that get a separate power switch (the `mOnOff` setting) and a
+# "running" binary sensor (the live `on` flag). In an automatic mode the device
+# switches the blower on and off by itself, so the fan entity's on/off — which
+# follows the live flag — can neither show nor set "disabled".
+POWER_SWITCH_ACTUATORS = ("blower",)
+
+# Actuators whose speed can be set to "Auto" in an automatic mode. Observed on
+# a CB43 blower (firmware 4.4), Temp & Humidity mode, the app's speed set to a
+# fixed 25 %, then to Auto with a 25 % minimum:
+#   fixed 25         -> {"maxSpeed": 25}          (no minSpeed)
+#   Auto, min 25     -> {"minSpeed": 25}          (no maxSpeed), live level 26
+# So Auto = `maxSpeed` absent, and `minSpeed` is a separate floor that the
+# controller obeys in both cases (absent = no minimum).
+AUTO_SPEED_ACTUATORS = ("blower",)
+
+# Actuators that get a "running" binary sensor (the live `on` flag).
+RUNNING_SENSOR_ACTUATORS = ("blower", "fan")
+
+# Which actuators use which mode table.
+ENV_MODE_ACTUATORS = ("fan", "blower")
+SOCKET_MODE_ACTUATORS = ("humidifier", "dehumidifier")
+
 SENSOR_NAMES = {
     "temp": "Temperature",
     "humi": "Humidity",
@@ -147,3 +222,9 @@ SENSOR_CB43_EXTRA = {
 # Reconnection backoff (seconds)
 RECONNECT_BASE = 30
 RECONNECT_MAX = 600
+
+# Options: an external heater thermostat whose setpoint follows the
+# controller's temperature target, so the heater holds the target and the
+# blower only cools above target + the controller's temperature deadband.
+# Generic Thermostat or any climate entity with a single target temperature.
+CONF_HEATER = "heater_entity"

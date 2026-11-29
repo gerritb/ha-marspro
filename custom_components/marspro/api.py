@@ -12,6 +12,11 @@ from .const import (
     OS_VERSION,
 )
 
+# Product groups queried by the device list, and a hard stop on paging.
+DEVICE_GROUPS = 10
+MAX_DEVICE_PAGES = 20
+
+
 class MarsProAPI:
     """Handles REST calls to Mars Pro cloud."""
 
@@ -76,45 +81,72 @@ class MarsProAPI:
         self._mqtt_user = data["mqttName"]
         self._mqtt_pwd = data["mqttPwd"]
 
+    def _iter_device_items(self):
+        """Yield every raw device record, across product groups and pages.
+
+        Only page 1 of each group used to be read, so an account with more
+        devices than one page holds would silently lose the rest. The page size
+        is not documented, so a group is read until a page is empty or brings
+        no device not already seen (that also stops cleanly if the server
+        ignores `currentPage` and returns page 1 again). A serial is yielded
+        once, even if two groups list it.
+        """
+        seen: set = set()
+        for group in range(DEVICE_GROUPS):
+            for page in range(1, MAX_DEVICE_PAGES + 1):
+                try:
+                    resp = self._post(DEVICE_LIST_PATH, {
+                        "currentPage": page,
+                        "type": None,
+                        "deviceProductGroup": group,
+                    })
+                except Exception:  # noqa: BLE001
+                    if page == 1:
+                        raise  # same failure mode as before paging existed
+                    break  # a page past the end must not lose the ones read
+                if not isinstance(resp, dict):
+                    break
+                items = (resp.get("data") or {}).get("list") or []
+                fresh = [d for d in items
+                         if isinstance(d, dict) and d.get("deviceSerialnum") not in seen]
+                if not fresh:
+                    break
+                for d in fresh:
+                    seen.add(d.get("deviceSerialnum"))
+                    yield d
+
     def fetch_devices(self) -> list[dict]:
         """Retrieve all devices from the account."""
         devices = []
-        for g in range(10):
-            resp = self._post(DEVICE_LIST_PATH, {
-                "currentPage": 1,
-                "type": None,
-                "deviceProductGroup": g,
+        for d in self._iter_device_items():
+            serial = d.get("deviceSerialnum")
+            ptype = d.get("productType", "")
+            model = ptype.replace("MH-", "", 1) if ptype.startswith("MH-") else ptype
+            devices.append({
+                "serial": serial,
+                "model": model,
+                "productType": ptype,
+                "name": d.get("deviceName", serial),
+                "id": d.get("id"),
+                # Diagnostic fields. The device list carries far more than the
+                # entities need, and that is exactly what is missing when a
+                # device type turns up that nobody has seen before: without
+                # them we can only guess why a device answers nothing. They
+                # are read-only, and account identifiers (userId) are
+                # deliberately NOT carried over.
+                "connectStatus": d.get("connectStatus"),
+                "isWifiDevice": d.get("isWifiDevice"),
+                "isNetDevice": d.get("isNetDevice"),
+                "deviceWifi": d.get("deviceWifi"),
+                "deviceBluetooth": d.get("deviceBluetooth"),
+                "deviceGroup": d.get("deviceGroup"),
+                "deviceProductGroup": d.get("deviceProductGroup"),
+                "pcode": d.get("pcode"),
+                "productModelCode": d.get("productModelCode"),
+                "hardwareVersion": d.get("hardwareVersion"),
+                "deviceInfo": d.get("deviceInfo"),
+                "addTime": d.get("addTime"),
             })
-            items = (resp.get("data") or {}).get("list") or []
-            for d in items:
-                serial = d.get("deviceSerialnum")
-                ptype = d.get("productType", "")
-                model = ptype.replace("MH-", "", 1) if ptype.startswith("MH-") else ptype
-                devices.append({
-                    "serial": serial,
-                    "model": model,
-                    "productType": ptype,
-                    "name": d.get("deviceName", serial),
-                    "id": d.get("id"),
-                    # Diagnostic fields. The device list carries far more than the
-                    # entities need, and that is exactly what is missing when a
-                    # device type turns up that nobody has seen before: without
-                    # them we can only guess why a device answers nothing. They
-                    # are read-only, and account identifiers (userId) are
-                    # deliberately NOT carried over.
-                    "connectStatus": d.get("connectStatus"),
-                    "isWifiDevice": d.get("isWifiDevice"),
-                    "isNetDevice": d.get("isNetDevice"),
-                    "deviceWifi": d.get("deviceWifi"),
-                    "deviceBluetooth": d.get("deviceBluetooth"),
-                    "deviceGroup": d.get("deviceGroup"),
-                    "deviceProductGroup": d.get("deviceProductGroup"),
-                    "pcode": d.get("pcode"),
-                    "productModelCode": d.get("productModelCode"),
-                    "hardwareVersion": d.get("hardwareVersion"),
-                    "deviceInfo": d.get("deviceInfo"),
-                    "addTime": d.get("addTime"),
-                })
         self._devices = devices
         return devices
 

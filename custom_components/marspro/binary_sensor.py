@@ -6,7 +6,17 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.entity import DeviceInfo
 from .alarms import active_alarms, alarm_text
-from .const import DOMAIN, DEVICE_IHUB10, DEVICE_CB43
+from .const import (
+    DOMAIN,
+    ACTUATORS_CB43,
+    ACTUATORS_IHUB10,
+    DEVICE_IHUB10,
+    DEVICE_CB43,
+    FAN_VALUE_TO_MODE,
+    MODE_MANUAL,
+    RUNNING_SENSOR_ACTUATORS,
+)
+from .entity import MarsProEntity
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -25,14 +35,22 @@ async def async_setup_entry(
             continue
         entities.extend([
             MarsProBinarySensor(state, serial, dev, "isDaySensor", "Day Sensor", BinarySensorDeviceClass.LIGHT),
+            # The controller's own verdict: day targets (on) or night targets
+            # (off) are being applied right now.
+            MarsProBinarySensor(state, serial, dev, "isDayEnvTarget", "Day Targets Active", None),
             MarsProBinarySensor(state, serial, dev, "connectivity", "Connected", BinarySensorDeviceClass.CONNECTIVITY),
             MarsProAlarmBinarySensor(state, serial, dev),
         ])
+        actuators = ACTUATORS_IHUB10 if ptype == DEVICE_IHUB10 else ACTUATORS_CB43
+        for actuator in RUNNING_SENSOR_ACTUATORS:
+            if actuator in actuators:
+                entities.append(MarsProRunningSensor(
+                    state, serial, dev, actuator, actuators[actuator][1]))
 
     async_add_entities(entities)
 
 
-class MarsProBinarySensor(BinarySensorEntity):
+class MarsProBinarySensor(MarsProEntity, BinarySensorEntity):
     """Binary sensor (day/night, connectivity)."""
 
     def __init__(self, state: dict, serial: str, device_info: dict, field: str, label: str, dev_class):
@@ -41,7 +59,10 @@ class MarsProBinarySensor(BinarySensorEntity):
         self._field = field
         self._attr_unique_id = f"marspro_{serial}_{field}"
         self._attr_name = f"{device_info['name']} {label}"
-        self._attr_device_class = dev_class
+        if dev_class is not None:
+            self._attr_device_class = dev_class
+        if field == "isDayEnvTarget":
+            self._attr_icon = "mdi:theme-light-dark"
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, serial)},
             name=device_info["name"],
@@ -51,11 +72,13 @@ class MarsProBinarySensor(BinarySensorEntity):
 
     @property
     def is_on(self):
-        if self._field == "isDaySensor":
+        if self._field in ("isDaySensor", "isDayEnvTarget"):
             data = self._state["live_data"].get(self._serial, {})
             devsta = data.get("getDevSta", {}).get("data", {})
             sensor = devsta.get("sensor", {})
-            return bool(sensor.get("isDaySensor", 0))
+            if self._field == "isDayEnvTarget" and self._field not in sensor:
+                return None  # firmware without the flag: unknown, not "night"
+            return bool(sensor.get(self._field, 0))
         if self._field == "connectivity":
             return self._serial in self._state["live_data"]
         return False
@@ -65,7 +88,7 @@ class MarsProBinarySensor(BinarySensorEntity):
         return True
 
 
-class MarsProAlarmBinarySensor(BinarySensorEntity):
+class MarsProAlarmBinarySensor(MarsProEntity, BinarySensorEntity):
     """Fault raised by the device itself, in an actuator's `alarm` field.
 
     Documented for the CB43 by iClint/MarsHydroAPIDocs §3: the dehumidifier
@@ -134,3 +157,56 @@ class MarsProAlarmBinarySensor(BinarySensorEntity):
     def available(self) -> bool:
         return self._serial in self._state["live_data"]
 
+
+class MarsProRunningSensor(MarsProEntity, BinarySensorEntity):
+    """Whether an actuator is running right now (the live `on` flag).
+
+    In an automatic mode the device starts and stops the blower or clip fan
+    by itself (a CB43 blower in Temp & Humidity mode: every few minutes; the
+    clip fan in Cycle mode: per its cycle), so this is the only place that
+    answers "is it blowing now?". The speed and mode it runs
+    at are attributes.
+    """
+
+    _attr_device_class = BinarySensorDeviceClass.RUNNING
+
+    def __init__(self, state: dict, serial: str, device_info: dict,
+                 actuator: str, label: str):
+        self._state = state
+        self._serial = serial
+        self._actuator = actuator
+        self._attr_unique_id = f"marspro_{serial}_{actuator}_running"
+        self._attr_name = f"{device_info['name']} {label} Running"
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, serial)},
+            name=device_info["name"],
+            model=device_info["productType"],
+            manufacturer="Mars Hydro",
+        )
+
+    def _live(self) -> dict | None:
+        data = self._state["live_data"].get(self._serial, {})
+        block = (data.get("getDevSta", {}).get("data") or {}).get(self._actuator)
+        return block if isinstance(block, dict) else None
+
+    @property
+    def is_on(self) -> bool | None:
+        live = self._live()
+        if live is None:
+            return None
+        return bool(live.get("on", 0))
+
+    @property
+    def extra_state_attributes(self) -> dict:
+        live = self._live() or {}
+        attributes = {"level": live.get("level")}
+        if "modeType" in live:
+            mode = live["modeType"]
+            attributes["mode"] = FAN_VALUE_TO_MODE.get(mode, f"Unknown ({mode})")
+        else:
+            attributes["mode"] = MODE_MANUAL
+        return attributes
+
+    @property
+    def available(self) -> bool:
+        return self._serial in self._state["live_data"]

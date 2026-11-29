@@ -1,7 +1,11 @@
 """Mars Pro integration for Home Assistant."""
 import logging
 import os
-import time
+# NOT `import time`: the package has a `time` platform module (time.py), and
+# once Home Assistant imports it, `custom_components.marspro.time` replaces the
+# name `time` in this module's namespace (package attributes ARE these globals)
+# — `time.monotonic()` then raises AttributeError on every device frame.
+from time import monotonic
 from datetime import datetime, timedelta, timezone
 
 import voluptuous as vol
@@ -15,6 +19,7 @@ from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse
 from homeassistant.const import Platform, __version__ as HA_VERSION
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.network import NoURLAvailableError, get_url
 from homeassistant.loader import async_get_integration
 
@@ -32,14 +37,27 @@ from .const import (
     SUPPORTED_TYPES,
 )
 from .api import AuthError, MarsProAPI, parse_alarm_feed
+from .actuators import apply_pending_writes
 from .alarms import AlarmTracker, alarm_snapshot, resolve_alarm_cause
+from .entity import signal_device_update
 from .mqtt_client import MarsProMQTT
 from .probe import build_report, probe_device
+from .smart import SmartController
 from .wake import WakeTracker
 
 _LOGGER = logging.getLogger(__name__)
 
-PLATFORMS = [Platform.SENSOR, Platform.SWITCH, Platform.LIGHT, Platform.FAN, Platform.BINARY_SENSOR]
+PLATFORMS = [
+    Platform.SENSOR,
+    Platform.SWITCH,
+    Platform.LIGHT,
+    Platform.FAN,
+    Platform.SELECT,
+    Platform.NUMBER,
+    Platform.TIME,
+    Platform.BINARY_SENSOR,
+    Platform.CLIMATE,
+]
 
 ISSUES_URL = "https://github.com/inzemix/ha-marspro/issues/new"
 
@@ -47,6 +65,13 @@ UNSUPPORTED_NOTIFICATION_ID = f"{DOMAIN}_unsupported_devices"
 
 # How long the notification's report link stays valid.
 REPORT_LINK_TTL = timedelta(days=7)
+
+# Device frames are requested every POLL_INTERVAL seconds; the configuration
+# (modes, setpoints, day window, fan angle — none of it is in getDevSta) is
+# re-read every CONFIG_REFRESH_POLLS polls, so a change made in the vendor app
+# shows up within minutes instead of only after a restart.
+POLL_INTERVAL = 60
+CONFIG_REFRESH_POLLS = 5
 
 # The automatic scan waits this long for each device to answer.
 AUTO_SCAN_WAIT_SECONDS = 12
@@ -183,6 +208,28 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     except Exception as err:
         raise ConfigEntryNotReady(f"Cannot reach the Mars Pro cloud API: {err}") from err
 
+    # Each login returns the broker credentials. Use these fresh ones rather
+    # than the copy saved at configuration time: if the cloud ever rotates
+    # them, the stored pair would fail forever with no way back short of
+    # deleting the integration.
+    updates: dict = {}
+    if api.mqtt_user and api.mqtt_pwd and (
+        api.mqtt_user != entry.data.get("mqtt_user")
+        or api.mqtt_pwd != entry.data.get("mqtt_pwd")
+    ):
+        _LOGGER.info("Mars Pro: broker credentials changed — updating the entry")
+        updates["data"] = {**entry.data, "mqtt_user": api.mqtt_user,
+                           "mqtt_pwd": api.mqtt_pwd}
+    # Entries created before the config flow set a unique id get one now (the
+    # account e-mail), unless another entry already claims it.
+    if entry.unique_id is None:
+        account_id = email.strip().lower()
+        if not any(other.unique_id == account_id
+                   for other in hass.config_entries.async_entries(DOMAIN)):
+            updates["unique_id"] = account_id
+    if updates:
+        hass.config_entries.async_update_entry(entry, **updates)
+
     try:
         devices = await hass.async_add_executor_job(api.fetch_devices)
     except Exception as err:
@@ -236,6 +283,21 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         "mqtt": None,
         "alarms": {},
         "alarm_field_seen": {},
+        "_wake_timers": {},
+        # Integration options (external heater, …); a change reloads the entry.
+        "options": dict(entry.options),
+        # When the last device frame arrived (monotonic), per serial: the Smart
+        # climate preset refuses to steer on stale data.
+        "last_frame": {},
+        # One Smart (HA PID) controller per supported controller; its gains are
+        # number entities, its on/off is the climate entity's preset.
+        "smart": {d["serial"]: SmartController() for d in devices
+                  if d["productType"] in SUPPORTED_TYPES},
+        # Called with a serial whenever new data for that device is stored, so
+        # entities update on push (see entity.py). actuators.py uses it too.
+        "_notify": lambda serial: async_dispatcher_send(
+            hass, signal_device_update(serial)
+        ),
     }
 
     # Device alarms (issue #5). `alarmLast` is sticky, so only a change of its id
@@ -316,9 +378,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 "giving up (the vendor app can still wake it).", serial, attempt,
             )
             return
-        if timer := state.get("_wake_timer"):
+        # One timer per iHub: a single shared slot let one device's retry
+        # cancel another device's wake sequence.
+        timers = state["_wake_timers"]
+        if timer := timers.get(serial):
             timer.cancel()
-        state["_wake_timer"] = hass.loop.call_later(
+        timers[serial] = hass.loop.call_later(
             delay, lambda: wake_ihub(dev, attempt + 1)
         )
 
@@ -331,7 +396,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             # The master was switched off on purpose from Home Assistant: that
             # deliberate choice is not overridden.
             return
-        if wake.observe(serial, time.monotonic(), _master_on(serial)):
+        if wake.observe(serial, monotonic(), _master_on(serial)):
             wake_ihub(dev, 1)
 
     def on_mqtt_message(topic: str, data: dict):
@@ -351,9 +416,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         if len(parts) >= 5:
             serial = parts[4]
             dev_state = state["live_data"].get(serial, {})
+            if method == "getConfigFile":
+                # A config read can still carry a block we just rewrote: keep
+                # our write until the device reports it (see actuators.py).
+                apply_pending_writes(state, serial, data)
             dev_state[method] = data
             state["live_data"][serial] = dev_state
             if method == "getDevSta":
+                state["last_frame"][serial] = monotonic()
                 dev_data = data.get("data") or {}
                 snapshot = alarm_snapshot(dev_data)
                 state["alarms"][serial] = snapshot
@@ -366,6 +436,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                     # regression. The event is fired inside the task.
                     hass.async_create_task(_async_emit_alarm(serial, alarm_payload))
                 consider_wake(serial)
+            state["_notify"](serial)
 
     def on_mqtt_reconnect():
         """Called after successful MQTT reconnection — restore masterOn + poll."""
@@ -399,7 +470,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     mqtt = MarsProMQTT(
         hass,
-        user=entry.data["mqtt_user"],
+        user=entry.data["mqtt_user"],  # refreshed from the login above
         password=entry.data["mqtt_pwd"],
         devices=devices,
         message_callback=on_mqtt_message,
@@ -413,23 +484,38 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         ) from err
     state["mqtt"] = mqtt
 
+    def request_config(dev: dict) -> None:
+        # Fan oscillation angle, natural wind, modes, setpoints and the day
+        # window live only in the config file, not in getDevSta frames. Only
+        # supported controllers are asked: we read nothing we cannot use.
+        if dev["productType"] in SUPPORTED_TYPES:
+            mqtt.publish(dev["serial"], dev["model"], "getConfigFile",
+                         {"pid": dev["serial"]})
+
     # Poll after a short delay to let MQTT subscriptions settle
     def poll_devices():
         for dev in devices:
             mqtt.publish(dev["serial"], dev["model"], "getDevSta",
                          {"pid": dev["serial"]})
-    hass.loop.call_later(3, poll_devices)
+            request_config(dev)
+    state["_poll_timer"] = hass.loop.call_later(3, poll_devices)
 
-    # Periodic health polling (every 60s)
-    async def periodic_poll(now=None):
+    # Periodic health polling, with a config re-read every few polls so a
+    # change made in the vendor app is picked up.
+    poll_count = 0
+
+    def periodic_poll():
+        nonlocal poll_count
+        poll_count += 1
+        refresh_config = poll_count % CONFIG_REFRESH_POLLS == 0
         for dev in devices:
             mqtt.publish(dev["serial"], dev["model"], "getDevSta",
                          {"pid": dev["serial"]})
-        state["_poll_timer"] = hass.loop.call_later(60,
-            lambda: hass.async_create_task(periodic_poll()))
+            if refresh_config:
+                request_config(dev)
+        state["_poll_timer"] = hass.loop.call_later(POLL_INTERVAL, periodic_poll)
 
-    state["_poll_timer"] = hass.loop.call_later(65,
-        lambda: hass.async_create_task(periodic_poll()))
+    state["_poll_timer"] = hass.loop.call_later(POLL_INTERVAL + 5, periodic_poll)
 
     async def async_generate_device_report(call: ServiceCall) -> None:
         """Probe devices and write a report the user can send us (manual trigger).
@@ -531,6 +617,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         hass.data[f"{DOMAIN}_report_view_registered"] = True
 
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = state
+    entry.async_on_unload(entry.add_update_listener(_async_options_updated))
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
     # Devices we cannot support yet: probe them on our own so the user has
@@ -549,16 +636,29 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     return True
 
 
+async def _async_options_updated(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Options changed (e.g. the heater): reload so every entity picks them up."""
+    await hass.config_entries.async_reload(entry.entry_id)
+
+
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Unload a config entry."""
+    if not await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
+        return False
     state = hass.data[DOMAIN].pop(entry.entry_id, {})
     if timer := state.get("_poll_timer"):
         timer.cancel()
-    if timer := state.get("_wake_timer"):
+    for timer in state.get("_wake_timers", {}).values():
         timer.cancel()
     if mqtt := state.get("mqtt"):
-        mqtt.disconnect()
-    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+        # Blocking: joins paho's network thread.
+        await hass.async_add_executor_job(mqtt.disconnect)
+    # The actions are shared by every entry: remove them with the last one.
+    # (The report view cannot be unregistered; it is harmless on its own.)
+    if not hass.data[DOMAIN]:
+        for service in (SERVICE_GENERATE_REPORT, SERVICE_FETCH_ALARM_FEED):
+            hass.services.async_remove(DOMAIN, service)
+    return True
 
 
 async def _async_auto_scan(hass: HomeAssistant, entry: ConfigEntry,

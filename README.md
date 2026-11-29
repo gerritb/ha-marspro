@@ -105,17 +105,149 @@ Copy `custom_components/marspro/` to `<config>/custom_components/marspro/`
 2. Enter your Mars Pro account **email** and **password**
 3. The integration automatically discovers all your devices
 
+Adding the same account twice is refused. If you change your Mars Pro password, Home Assistant
+asks you to **re-authenticate** (Settings → Devices & Services) instead of leaving the integration
+failed.
+
 ## Features
 
 - 🌡️ Live sensor data (temperature, humidity, VPD, power, energy)
 - 💡 Light control with brightness (dimming over RJ12 / 0-10V)
 - 🔌 Individual outlet switching (replaces Zigbee plugs!)
 - 🌀 Fan speed control (inline blower, oscillating)
+- ↔️ Oscillating clip fan: 0° / 45° / 90° angle and **natural wind** mode (`Natural Wind` preset)
+- 🌗 Day/night climate targets: day window, day/night temperature, humidity and CO₂ setpoints + deadbands
+- 🎛️ Operating mode per actuator: Manual / Timer / Cycle / environmental (temp-only, humidity-only, or priority)
+- ⚙️ Fan run and standby speed (the speeds environmental/timer modes actually use)
 - 📊 Per-device configuration via `setConfigField`
 - ⚠️ Device fault alarms (dehumidifier bucket full, humidifier tank empty) as a `problem` binary sensor
 - 🔄 Automatic reconnection with exponential backoff
+- ⚡ Entities update the moment the device pushes a frame (no 30 s polling delay); settings changed
+  in the vendor app (modes, setpoints, day window, fan angle) are re-read every 5 minutes
 - 🩺 Automatic read-only diagnostic when an unsupported device is found, with a ready-to-send report
 - 📐 **Recipe included:** compute DLI (daily light integral) from the PPFD sensor — see [below](#dli--daily-light-integral-from-ppfd)
+
+## Day/night climate control
+
+**`climate.<device>_climate`** puts the controller's climate regulation in one card:
+
+| Climate field | On the controller |
+|---|---|
+| Current temperature / humidity | the controller's sensor |
+| Target temperature / humidity | the targets in force **now** (day or night period); changing one writes that period's target. Both periods, the deadbands and the blower's speeds are attributes. |
+| HVAC mode `auto` / `fan_only` / `off` | inline blower in an automatic mode / Manual / switched off |
+| Preset | which automatic mode: Timer, Cycle, Temp only, Humidity only, Temp priority, Humidity priority, Temp & Humidity |
+| Fan mode `auto` / `low` / `medium` / `high` / `full` | Auto speed, or a fixed speed of 40/60/80/100 % (the high speed in `auto`, the manual speed in `fan_only`) |
+| Action `fan` / `idle` / `off` | the blower pushes above its minimum speed / sits at its minimum / is off |
+
+### External heater
+
+The blower can only cool. If a separate heater warms the tent, choose its thermostat (for example a
+Generic Thermostat) under **Settings → Devices & Services → Mars Pro → Configure**. It is then set
+to the controller's temperature target — day or night, whichever is in force — so **the target is
+what the tent gets**: the heater holds it, and the blower only cools above *target + the
+controller's temperature deadband* (as the controller's own environmental modes do). Only the
+setpoint is written, never the heater's mode. Keep the deadband larger than the heater's own
+overshoot (a Generic Thermostat overshoots by its hot tolerance).
+
+### Smart (HA PID) preset
+
+Choosing the climate preset **Smart (HA PID)** lets Home Assistant regulate instead of the
+controller. The blower is put in Manual and given a speed computed by two PID loops — humidity and
+temperature, each above its current target asks for more air, and the larger demand wins. Writes
+are throttled (at most every 30 s, only for changes of 3 points or more — or 1 point after 2 min
+without a write) and stop on stale data. Measurements pass a first-order prefilter (τ = 30 s); the
+integrator state is clamped to [0, span] and only frozen at the top, so it neither winds up nor
+ratchets.
+
+- **Leaving Smart** (another mode or preset, a reload, or Home Assistant shutting down) writes back
+  the blower settings it had before; if it was in Manual, the controller's Temp & Humidity mode
+  with a fixed 70 % high speed takes over. Changing the blower mode in the app makes Smart stand
+  down. If Home Assistant crashes, the blower keeps its last Smart speed.
+- **Saturation and day/night:** while the blower is (practically) at 100 % and it is still too humid
+  or warm, the integrator does not grow. If that lasts 10 minutes the target is flagged
+  *unreachable* (attribute and log) and the integrator decays (τ 10 min), so the loop falls back to
+  P-only instead of holding 100 % for hours; while unreachable the output is also capped at
+  `number.<device>_smart_unreachable_cap` (default 50 %) — past that, more air only cools the tent.
+  Target changes that ask for **more** air (the day → night switch) are ramped (0.2 %RH/min,
+  0.1 °C/min); changes that ask for **less** (night → day) apply at once and reset the loop's
+  integrator, so the cooling threshold moves together with the heater's setpoint.
+- **Tuning:** `number.<device>_smart_humidity_kp/ki/kd` and `…_smart_temperature_kp/ki/kd`
+  (configuration entities, kept across restarts). Kp = % speed per %RH or °C above target,
+  Ki = the same per second, Kd = % per (unit/s). Defaults: humidity 10 / 0.02 / 0,
+  temperature 10 / 0.01 / 0.
+- **Monitoring:** `sensor.<device>_smart_demand` is the speed Smart asks for, with the P, I and D
+  terms, the leading loop and why a value was or was not written as attributes.
+
+**`sensor.<device>_blower_inline_fan_speed`** and **`…_oscillating_fan_speed`** show the speed the
+controller commands right now (blower in %, clip fan as gear 1–10), as a graphable sensor.
+
+How the blower regulates in the environmental modes (measured on a CB43): with a fixed speed it is
+a two-point control — the high speed above *target + deadband*, the minimum speed once the target is
+reached; with **Auto speed** it ramps up from the minimum by about 1 % every 30 s while it is too
+humid or too warm, and drops back to the minimum at the target.
+
+The controller runs its own climate loop. Home Assistant writes the setpoints and the mode; it does
+not run the regulation itself, so the tent keeps regulating even if Home Assistant is offline.
+
+- **Day Start / Day End** (time entities) — the day window. Outside it the `*Night` targets apply.
+- **Next Day Start / Next Night Start** (timestamp sensors) — the next moment the controller
+  switches to its day or night targets, in the controller's own timezone. Use them as time
+  triggers, e.g. to follow the same day/night schedule with a device Mars Pro does not control.
+- **Day Targets Active** (binary sensor) — on while the controller applies its day targets.
+- **Day/Night Temperature**, **Day/Night Humidity**, **Day/Night CO₂** — the targets themselves.
+- **Temperature/Humidity/CO₂ Deadband** — the hysteresis around each target before an actuator reacts.
+- **<device> … Mode** (select) — `Manual`, `Timer`, `Cycle`, or an environmental mode. The inline
+  fan and clip fan offer temp-only, humidity-only, temp-priority, humidity-priority and both; the
+  humidifier and dehumidifier have a single `Environmental` mode.
+- **Blower Power** (switch) — enables or disables the inline blower whatever its mode. Off keeps
+  the mode and speeds, so turning it back on resumes where it was.
+- **Blower Running** / **Oscillating Fan Running** (binary sensors) — whether the fan is actually
+  blowing right now. In an
+  automatic mode the controller starts and stops it by itself; the speed and mode it runs at are
+  attributes.
+- **Cycle On Time** / **Cycle Off Time** / **Cycle Repeats** (inline fan and clip fan) — the
+  Cycle mode settings: run for *on* minutes, pause for *off* minutes, *repeats* times a day. They
+  only apply while the mode is `Cycle`. The days they run on are shown as the `weekmask` attribute
+  (127 = every day).
+- **Run Speed** / **Standby Speed** — the fan speeds used by environmental/timer/cycle modes
+  (`maxSpeed`/`minSpeed`). Setting Standby Speed to 0 disables standby.
+- **Blower Auto Speed** (switch) — the app's "Auto" speed: in an automatic mode the controller picks
+  the blower speed from the temperature/humidity demand. Off = the fixed **Run Speed**. Setting Run
+  Speed switches Auto off, just like picking a speed in the app.
+- **Blower Minimum Speed** — the floor the blower never goes below, with Auto or a fixed speed
+  (0 = no minimum).
+- Run Speed, Standby/Minimum Speed and Auto Speed only apply in the automatic modes (Timer, Cycle,
+  environmental); they show as *unavailable* while the mode is `Manual`. In Manual the speed is the
+  fan entity's own slider. The manual fan percentage
+  (`mLevel`) is only used in Manual mode.
+
+Example — follow the controller's day/night schedule with another humidity setpoint:
+
+```yaml
+automation:
+  - alias: "Dehumidifier follows the tent's day/night targets"
+    triggers:
+      - trigger: time
+        at: sensor.mabel_next_day_start
+        id: day
+      - trigger: time
+        at: sensor.mabel_next_night_start
+        id: night
+    actions:
+      - action: humidifier.set_humidity
+        target:
+          entity_id: humidifier.my_dehumidifier
+        data:
+          humidity: "{{ 60 if trigger.id == 'day' else 50 }}"
+```
+
+`Manual` is encoded by the *absence* of `modeType`, which is why the integration drops the field
+instead of writing 0.
+
+If a setting cannot be written safely — the device did not answer the configuration read, and
+sending a partial block would erase its other settings — Home Assistant now shows an error instead
+of silently doing nothing. Try again a moment later.
 
 ## Fault alarms
 
