@@ -59,7 +59,7 @@ PLATFORMS = [
     Platform.CLIMATE,
 ]
 
-ISSUES_URL = "https://github.com/inzemix/ha-marspro/issues/new"
+ISSUES_URL = "https://github.com/gerritb/ha-marspro/issues/new"
 
 UNSUPPORTED_NOTIFICATION_ID = f"{DOMAIN}_unsupported_devices"
 

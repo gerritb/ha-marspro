@@ -2,15 +2,15 @@
   "domain": "marspro",
   "name": "Mars Pro",
   "codeowners": [
-    "@inzemix"
+    "@gerritb"
   ],
   "config_flow": true,
   "dependencies": [
     "http"
   ],
-  "documentation": "https://github.com/inzemix/ha-marspro",
+  "documentation": "https://github.com/gerritb/ha-marspro",
   "iot_class": "cloud_push",
-  "issue_tracker": "https://github.com/inzemix/ha-marspro/issues",
+  "issue_tracker": "https://github.com/gerritb/ha-marspro/issues",
   "requirements": [
     "paho-mqtt>=2.0.0"
   ],

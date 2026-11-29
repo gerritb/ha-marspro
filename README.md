@@ -4,11 +4,13 @@
 
 # Mars Hydro — Home Assistant Integration
 
-[![Open your Home Assistant instance and open a repository in the Marketplace.](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=inzemix&repository=ha-marspro&category=integration)
-[![GitHub release](https://img.shields.io/github/v/release/inzemix/ha-marspro)](https://github.com/inzemix/ha-marspro/releases)
-[![License](https://img.shields.io/github/license/inzemix/ha-marspro)](LICENSE)
+[![Open your Home Assistant instance and open a repository in the Marketplace.](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=gerritb&repository=ha-marspro&category=integration)
+[![GitHub release](https://img.shields.io/github/v/release/gerritb/ha-marspro)](https://github.com/gerritb/ha-marspro/releases)
+[![License](https://img.shields.io/github/license/gerritb/ha-marspro)](LICENSE)
 
 Connect your Mars Hydro / Mars Pro devices (iHub Pro, iController, lamps, fans) to Home Assistant — sensors, switches, lights, and fans all discovered automatically.
+
+> **Fork:** this is [gerritb/ha-marspro](https://github.com/gerritb/ha-marspro), a fork of [inzemix/ha-marspro](https://github.com/inzemix/ha-marspro) adding climate control, the Smart (HA PID) preset, external-heater coordination and a set of fixes.
 
 > **Credit:** The Mars Pro cloud API foundation (REST login, MQTT topic scheme and broker authentication) was reverse-engineered by [iClint/MarsHydroAPIDocs](https://github.com/iClint/MarsHydroAPIDocs), verified there against a **Controller 43 (`MH-CB43`)**. This integration is built on top of that work. The **iHub Pro (`MH-IHUB10`)** protocol is *not* covered by that documentation — it was reverse-engineered separately for this project by observing the device's live MQTT traffic.
 
@@ -82,7 +84,7 @@ Starting with Home Assistant 2026.11, HACS ships built in as the **Marketplace**
 
 1. Go to **Settings** → **Marketplace**
 2. In the upper-right corner, select **Add from link**
-3. Enter `https://github.com/inzemix/ha-marspro` (or `inzemix/ha-marspro`)
+3. Enter `https://github.com/gerritb/ha-marspro` (or `gerritb/ha-marspro`)
 4. Select **Add**, open the repository, then **Install**
 5. Restart Home Assistant
 
@@ -91,7 +93,7 @@ Adding a repository from a link requires a GitHub connection. Once connected, th
 ### Via HACS (Home Assistant 2026.10 and older)
 
 1. Open HACS → Integrations → ⋮ → Custom repositories
-2. URL: `https://github.com/inzemix/ha-marspro`
+2. URL: `https://github.com/gerritb/ha-marspro`
 3. Category: **Integration**
 4. Install → Restart Home Assistant
 

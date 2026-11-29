@@ -396,7 +396,7 @@ def build_report(devices: list[dict[str, Any]], probes: dict[str, dict[str, Any]
     add("nothing changes state. Credentials are NOT included in this report.")
     add("")
     add("Paste this whole report into the GitHub issue:")
-    add("https://github.com/inzemix/ha-marspro/issues")
+    add("https://github.com/gerritb/ha-marspro/issues")
     add("")
 
     for device in devices:
