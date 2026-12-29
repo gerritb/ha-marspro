@@ -18,7 +18,7 @@ Connect your Mars Hydro / Mars Pro devices (iHub Pro, iController, lamps, fans) 
 
 | Device | Product Type | Entities |
 |---|---|---|
-| **iHub Pro** | `MH-IHUB10` | T°, RH, VPD, power/energy, 10 outlets, 2 dimmers, fans |
+| **iHub Pro** | `MH-IHUB10` | T°, RH, VPD, power/energy, soil probes, 10 outlets, 2 dimmers, fans |
 | **iController Pro** | `MH-CB43` | T°, RH, VPD, PPFD, soil sensors, light, fan, blower, sockets |
 | Grow lights (FC / TS series) | `MZU001` | ⚠️ **None of their own** — BLE-only devices that expose nothing through the cloud API. Their brightness is controlled through the iHub/iController dimmer port they are plugged into. |
 
@@ -114,6 +114,7 @@ failed.
 ## Features
 
 - 🌡️ Live sensor data (temperature, humidity, VPD, power, energy)
+- 🌱 Soil probes: the controller's averaged reading, plus separate entities for every physical probe (`Soil Probe <id> …`)
 - 💡 Light control with brightness (dimming over RJ12 / 0-10V)
 - 🔌 Individual outlet switching (replaces Zigbee plugs!)
 - 🌀 Fan speed control (inline blower, oscillating)
@@ -121,6 +122,7 @@ failed.
 - 🌗 Day/night climate targets: day window, day/night temperature, humidity and CO₂ setpoints + deadbands
 - 🎛️ Operating mode per actuator: Manual / Timer / Cycle / environmental (temp-only, humidity-only, or priority)
 - ⚙️ Fan run and standby speed (the speeds environmental/timer modes actually use)
+- 🎯 Active climate targets as sensors, and alarm bands as entities (editable on the CB43, read-only elsewhere)
 - 📊 Per-device configuration via `setConfigField`
 - ⚠️ Device fault alarms (dehumidifier bucket full, humidifier tank empty) as a `problem` binary sensor
 - 🔄 Automatic reconnection with exponential backoff
@@ -250,6 +252,17 @@ instead of writing 0.
 If a setting cannot be written safely — the device did not answer the configuration read, and
 sending a partial block would erase its other settings — Home Assistant now shows an error instead
 of silently doing nothing. Try again a moment later.
+
+## Active targets and alarm bands
+
+- **`Target Temperature` / `Target Humidity` / `Target CO2`** sensors — the target in force right now
+  (day or night, as the controller itself decides). Attributes: `target_day`, `target_night`,
+  `deadband`, `low_day/high_day`, `low_night/high_night`, `phase`, `day_start`, `day_end`. To change
+  the targets, use the day/night number entities above.
+- **Alarm bands** (number entities: `Alarm Temperature Min/Max`, `Alarm VPD Min/Max`, …) — the limits
+  outside which the controller raises an alarm. Editable on the CB43 only, where writing was
+  validated on real hardware; other controllers show them **read-only**.
+
 
 ## Fault alarms
 
@@ -394,6 +407,9 @@ Mars Pro: UNSUPPORTED device '<name>' (productType=<type>, serial=<serial>) — 
 ```
 
 It tells you the exact device type found on your account. Entities are only created for `MH-IHUB10` and `MH-CB43`; other controllers (for example iConnect / iControl, which replaced the older Controller 43) were never reverse-engineered and therefore cannot be supported — see the credit note above for why. Also make sure the device is online and visible in the Mars Pro app first.
+
+**Q: I have several soil probes. Which one do the `Soil Temperature` / `Soil Humidity` / `Soil EC` entities show?**
+A: None in particular: with several probes wired, the controller reports their **average** there. Each physical probe also gets its own entities, named after the last four characters of its hardware id (`… Soil Probe 0718 Temperature`) — the id, not a position, so the readings of one pot never continue under the name of another when a probe is unplugged. They appear within about a minute of the probe being reported and become `unavailable` when it is unplugged. Rename them to the pot they sit in. Verified on an iHub Pro (firmware 3.1) with two probes; other controllers get the same entities if they report the same `sensors` list.
 
 **Q: Can I control intensity/brightness?**
 A: Yes, for lights connected via the RJ12 dimmer port (iHub Pro) or the CB43 light channel. Standard 230V outlets are on/off only.

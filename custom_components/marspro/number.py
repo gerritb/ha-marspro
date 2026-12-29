@@ -10,6 +10,7 @@ from homeassistant.const import EntityCategory
 from homeassistant.const import UnitOfTime
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.entity import DeviceInfo
 from .const import (
@@ -22,6 +23,7 @@ from .const import (
 )
 from .actuators import async_set_config_field, cached_block, in_manual_mode
 from .smart import DEFAULT_GAINS, UNREACHABLE_CAP
+from .climate_config import TARGET_NUMBERS as CONFIG_NUMBERS, WRITABLE_TYPES, config_value
 from .entity import MarsProEntity
 
 _LOGGER = logging.getLogger(__name__)
@@ -111,6 +113,12 @@ async def async_setup_entry(
             continue
         for spec in TARGET_NUMBERS:
             entities.append(MarsProTargetNumber(state, dev, *spec))
+        # climate_config also lists the targets, but those are the entities
+        # just above (and the deadband unique_ids would collide): only its
+        # alarm bands are added here.
+        for key, spec in CONFIG_NUMBERS.items():
+            if key[0] == "alarm":
+                entities.append(MarsProAlarmNumber(state, dev, key, spec))
 
         actuators = ACTUATORS_IHUB10 if ptype == DEVICE_IHUB10 else ACTUATORS_CB43
         for actuator, specs in ACTUATOR_SPEED_NUMBERS.items():
@@ -455,3 +463,72 @@ class MarsProSmartCap(MarsProEntity, RestoreNumber):
         self._value = float(value)
         self._apply()
         self.async_write_ha_state()
+
+
+class MarsProAlarmNumber(MarsProEntity, NumberEntity):
+    """One bound of an alarm band (``configFile.alarm.<block>.<vmin|vmax>``).
+
+    Editable only where writing has been validated (WRITABLE_TYPES); elsewhere
+    it is a read-only diagnostic.
+    """
+
+    _attr_mode = NumberMode.BOX
+
+    def __init__(self, state: dict, device_info: dict, key: tuple, spec: tuple):
+        name, unit, vmin, vmax, step = spec
+        self._state = state
+        self._serial = device_info["serial"]
+        self._model = device_info["model"]
+        self._writable = device_info["productType"] in WRITABLE_TYPES
+        self._section, self._block, self._field = key
+        self._attr_unique_id = f"marspro_{self._serial}_{self._section}_{self._block}_{self._field}"
+        self._attr_name = f"{device_info['name']} {name}"
+        self._attr_native_unit_of_measurement = unit
+        self._attr_native_min_value = vmin
+        self._attr_native_max_value = vmax
+        self._attr_native_step = step
+        self._attr_entity_category = (
+            EntityCategory.CONFIG if self._writable else EntityCategory.DIAGNOSTIC)
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, self._serial)},
+            name=device_info["name"],
+            model=device_info["productType"],
+            manufacturer="Mars Hydro",
+        )
+
+    @property
+    def native_value(self):
+        return config_value(self._state, self._serial, self._section, self._block, self._field)
+
+    @property
+    def native_min_value(self) -> float:
+        # Never clamp a value the device itself reports.
+        value = self.native_value
+        vmin = self._attr_native_min_value
+        return min(vmin, value) if isinstance(value, (int, float)) else vmin
+
+    @property
+    def native_max_value(self) -> float:
+        value = self.native_value
+        vmax = self._attr_native_max_value
+        return max(vmax, value) if isinstance(value, (int, float)) else vmax
+
+    @property
+    def available(self):
+        return self.native_value is not None
+
+    async def async_set_native_value(self, value: float) -> None:
+        if not self._writable:
+            raise HomeAssistantError(
+                f"Writing {self._section}.{self._block}.{self._field} is only "
+                f"validated on {', '.join(WRITABLE_TYPES)} so far (read-only here)."
+            )
+        # Whole numbers stay integers on the wire, as the vendor app sends them.
+        if float(self._attr_native_step).is_integer():
+            value = int(round(value))
+        else:
+            value = round(value, 2)
+        self._check_sent(await async_set_config_field(
+            self.hass, self._state, self._serial, self._model,
+            [self._section, self._block], {self._field: value}, strict=True,
+        ))

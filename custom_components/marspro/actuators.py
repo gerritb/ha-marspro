@@ -160,7 +160,8 @@ async def async_set_config_field(hass, state: dict, serial: str, model: str,
                                  key_path: list, changes: dict | None = None,
                                  drop: tuple = (), refresh: bool = True,
                                  require_current: bool = False,
-                                 sub_key: str | None = None) -> bool:
+                                 sub_key: str | None = None,
+                                 strict: bool = False) -> bool:
     """Write ``changes`` at ``keyPath`` while preserving every other field.
 
     ``drop`` names fields to remove, which is how "off" is expressed on this
@@ -178,6 +179,11 @@ async def async_set_config_field(hass, state: dict, serial: str, model: str,
     top level. The write still goes to ``key_path`` with the whole object, the
     depth every other command uses, so the nested mapping's other fields and
     the object's other fields all survive.
+
+    ``strict`` goes one step further than ``require_current``: the cached copy
+    is not accepted either, only a fresh answer from the device (or our own
+    write it has not reported back yet). Used for the alarm bands. Returns
+    False when there is neither.
     """
     mqtt = state.get("mqtt")
     if mqtt is None:
@@ -193,6 +199,14 @@ async def async_set_config_field(hass, state: dict, serial: str, model: str,
         reply = await mqtt.request(serial, model, "getConfigFile", {"pid": serial},
                                    timeout=CONFIG_READ_TIMEOUT)
         current = _object_at(reply, key_path)
+
+    if strict and current is None:
+        _LOGGER.warning(
+            "Mars Pro: no configuration read from %s (keyPath=%s) — command "
+            "not sent, to avoid overwriting the fields next to it.",
+            serial, "/".join(str(k) for k in key_path),
+        )
+        return False
 
     # 2. Fall back to the copy kept in memory.
     if current is None:
