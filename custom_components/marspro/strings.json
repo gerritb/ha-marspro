@@ -34,10 +34,32 @@
                 "title": "Mars Pro options",
                 "description": "Optional: an external heater thermostat (e.g. a Generic Thermostat). It is set to the controller's temperature target (day or night), so the tent is heated to that target; the blower only cools above target + the controller's temperature deadband.",
                 "data": {
-                    "heater_entity": "Heater thermostat"
+                    "heater_entity": "Heater thermostat",
+                    "room_temperature_entity": "Room temperature sensor",
+                    "room_humidity_entity": "Room humidity sensor",
+                    "room_margin": "Margin above room air",
+                    "day_cycle_entity": "Day cycle device",
+                    "day_cycle_on_minutes": "Day cycle: on time",
+                    "day_cycle_off_minutes": "Day cycle: off time",
+                    "dehumidifier_entity": "Dehumidifier (second humidity stage)",
+                    "dehumidifier_on_above": "Dehumidifier: on above target by",
+                    "dehumidifier_off_below": "Dehumidifier: off below target by",
+                    "dehumidifier_min_on_minutes": "Dehumidifier: minimum on time",
+                    "dehumidifier_min_off_minutes": "Dehumidifier: minimum off time"
                 },
                 "data_description": {
-                    "heater_entity": "Leave empty for no heater coordination. Only the setpoint is changed, never the heater's mode."
+                    "heater_entity": "Leave empty for no heater coordination. Only the setpoint is changed, never the heater's mode.",
+                    "room_temperature_entity": "Air outside the tent (where the intake air comes from).",
+                    "room_humidity_entity": "With both room sensors, Smart never aims drier than ventilation can reach: the humidity target is raised to the room air's humidity at the tent's target temperature plus the margin.",
+                    "room_margin": "How much wetter than the room air the tent stays at full ventilation (plants keep adding water). Raise it if the sensors disagree.",
+                    "day_cycle_entity": "Optional: a switch (e.g. an air pump) that runs in a cycle during the day period only and is off at night. Leave empty for none.",
+                    "day_cycle_on_minutes": "Minutes on per cycle. Cycles are aligned to midnight: 10 on / 50 off = the first 10 minutes of every hour.",
+                    "day_cycle_off_minutes": "Minutes off per cycle (0 = on for the whole day period). Switching the device by hand holds until the next on/off edge.",
+                    "dehumidifier_entity": "Optional: the dehumidifier's power switch. While Smart runs it is switched on the controller's humidity (RH* at the target temperature), not on the device's own sensor — set the device itself to a continuous mode. When Smart is switched off it is left on. Leave empty for none.",
+                    "dehumidifier_on_above": "Switched on once RH* is this far above the humidity target.",
+                    "dehumidifier_off_below": "Switched off once RH* is this far below the humidity target.",
+                    "dehumidifier_min_on_minutes": "Shortest run before it may be switched off again (compressor protection; switching by hand also starts it).",
+                    "dehumidifier_min_off_minutes": "Shortest pause before it may be switched on again (compressor protection)."
                 }
             }
         }

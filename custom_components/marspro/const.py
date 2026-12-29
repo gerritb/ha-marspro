@@ -228,3 +228,36 @@ RECONNECT_MAX = 600
 # blower only cools above target + the controller's temperature deadband.
 # Generic Thermostat or any climate entity with a single target temperature.
 CONF_HEATER = "heater_entity"
+
+# Options: room air sensors (outside the tent, where the intake air comes
+# from). Ventilation cannot make the tent drier than the room air, so the
+# humidity target Smart regulates to is raised to the room's humidity at the
+# tent's target temperature plus a margin when the requested one is out of
+# reach.
+CONF_ROOM_TEMP = "room_temperature_entity"
+CONF_ROOM_HUMI = "room_humidity_entity"
+CONF_ROOM_MARGIN = "room_margin"
+DEFAULT_ROOM_MARGIN = 3.0
+
+# Options: a day cycle for an extra on/off device (e.g. an air pump): during
+# the day period it runs `on` minutes, then rests `off` minutes, aligned to
+# midnight (10/50 = the first 10 minutes of every hour); at night it is off.
+CONF_CYCLE_ENTITY = "day_cycle_entity"
+CONF_CYCLE_ON = "day_cycle_on_minutes"
+CONF_CYCLE_OFF = "day_cycle_off_minutes"
+DEFAULT_CYCLE_ON = 10
+DEFAULT_CYCLE_OFF = 50
+
+# Options: a dehumidifier switched by Smart as a second humidity stage, on
+# the controller's RH* (its own sensor is not used — leave the device in a
+# continuous/always-dry mode). On above target + on_above, off below
+# target - off_below, with minimum on/off times for the compressor.
+CONF_DEHUM_ENTITY = "dehumidifier_entity"
+CONF_DEHUM_ON_ABOVE = "dehumidifier_on_above"
+CONF_DEHUM_OFF_BELOW = "dehumidifier_off_below"
+CONF_DEHUM_MIN_ON = "dehumidifier_min_on_minutes"
+CONF_DEHUM_MIN_OFF = "dehumidifier_min_off_minutes"
+DEFAULT_DEHUM_ON_ABOVE = 1.0
+DEFAULT_DEHUM_OFF_BELOW = 2.0
+DEFAULT_DEHUM_MIN_ON = 15
+DEFAULT_DEHUM_MIN_OFF = 10

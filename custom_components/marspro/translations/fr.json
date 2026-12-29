@@ -34,10 +34,32 @@
                 "title": "Options Mars Pro",
                 "description": "Facultatif : un thermostat de chauffage externe (par ex. un Generic Thermostat). Il reçoit la cible de température du contrôleur (jour ou nuit) : la tente est chauffée jusqu'à cette cible, l'extracteur ne refroidit qu'au-dessus de cible + bande morte du contrôleur.",
                 "data": {
-                    "heater_entity": "Thermostat du chauffage"
+                    "heater_entity": "Thermostat du chauffage",
+                    "room_temperature_entity": "Capteur de température de la pièce",
+                    "room_humidity_entity": "Capteur d'humidité de la pièce",
+                    "room_margin": "Marge au-dessus de l'air de la pièce",
+                    "day_cycle_entity": "Appareil en cycle de jour",
+                    "day_cycle_on_minutes": "Cycle de jour : durée en marche",
+                    "day_cycle_off_minutes": "Cycle de jour : durée à l'arrêt",
+                    "dehumidifier_entity": "Déshumidificateur (deuxième étage d'humidité)",
+                    "dehumidifier_on_above": "Déshumidificateur : marche au-dessus de la consigne de",
+                    "dehumidifier_off_below": "Déshumidificateur : arrêt en dessous de la consigne de",
+                    "dehumidifier_min_on_minutes": "Déshumidificateur : durée de marche minimale",
+                    "dehumidifier_min_off_minutes": "Déshumidificateur : durée d'arrêt minimale"
                 },
                 "data_description": {
-                    "heater_entity": "Laisser vide pour ne pas coordonner de chauffage. Seule la consigne est modifiée, jamais le mode du chauffage."
+                    "heater_entity": "Laisser vide pour ne pas coordonner de chauffage. Seule la consigne est modifiée, jamais le mode du chauffage.",
+                    "room_temperature_entity": "Air hors de la tente (d'où vient l'air aspiré).",
+                    "room_humidity_entity": "Avec les deux capteurs, Smart ne vise jamais plus sec que ce que la ventilation peut atteindre : la cible est relevée à l'humidité de l'air de la pièce, ramenée à la température cible de la tente, plus la marge.",
+                    "room_margin": "De combien la tente reste plus humide que la pièce à pleine ventilation (les plantes ajoutent de l'eau). À augmenter si les capteurs ne concordent pas.",
+                    "day_cycle_entity": "Optionnel : un interrupteur (p. ex. une pompe à air) qui fonctionne en cycle pendant la période de jour seulement, arrêté la nuit. Laisser vide pour aucun.",
+                    "day_cycle_on_minutes": "Minutes en marche par cycle. Les cycles sont alignés sur minuit : 10 / 50 = les 10 premières minutes de chaque heure.",
+                    "day_cycle_off_minutes": "Minutes à l'arrêt par cycle (0 = en marche toute la période de jour). Une commande manuelle tient jusqu'au prochain changement du cycle.",
+                    "dehumidifier_entity": "Optionnel : l'interrupteur du déshumidificateur. Pendant que Smart fonctionne, il est commandé sur l'humidité du contrôleur (RH* à la température de consigne), pas sur le capteur de l'appareil — réglez l'appareil en mode continu. Quand Smart est arrêté, il reste en marche. Laisser vide pour aucun.",
+                    "dehumidifier_on_above": "Mis en marche dès que RH* dépasse la consigne d'humidité de cette valeur.",
+                    "dehumidifier_off_below": "Arrêté dès que RH* passe sous la consigne d'humidité de cette valeur.",
+                    "dehumidifier_min_on_minutes": "Marche la plus courte avant un nouvel arrêt (protection du compresseur ; une commande manuelle la déclenche aussi).",
+                    "dehumidifier_min_off_minutes": "Pause la plus courte avant une nouvelle mise en marche (protection du compresseur)."
                 }
             }
         }

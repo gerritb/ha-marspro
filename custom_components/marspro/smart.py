@@ -51,11 +51,32 @@ MAX_HOLD = 120.0        # s: after this long, changes of >= 1 point are written
 FILTER_TAU = 30.0       # s: first-order prefilter on RH and temperature
 STEP_INTERVAL = 10.0    # s between controller steps (the climate entity's timer)
 
+# Temperature used to convert RH to RH* (RH at the target temperature). The
+# probe's thermistor sees much more of a fast temperature swing than its RH
+# element: a 60 s heater pulse lifts the reading 1.6 °C while RH dips only as
+# if ~0.6 °C had been added (night 2026-12-01/02). Using the raw temperature
+# turned every pulse into a +3.5 %RH* spike and a blower burst — worse than no
+# compensation. So: slow part (low-pass, COMP_TAU) in full, fast part weighted
+# by COMP_GAIN. Replayed on that night: RH* ripple 1.14 -> 0.51 (light) and
+# 0.93 -> 0.29 (dark) rms. Cost: the light-off drop (4 °C in ~6 min) is "fast"
+# too and is under-corrected for ~10 min — extra error +26 %·min at tau 180 s
+# (+41 at 300 s, +18 at 120 s for 0.56/0.33 ripple). 180 s is the knee.
+COMP_TAU = 180.0        # s
+COMP_GAIN = 0.4         # weight of the fast temperature part (1 = raw)
+
 # Saturation handling (night of 2026-11-28: target step 54 -> 47 %RH and an
 # unreachable 20 °C night target held the blower at 100 % for four hours).
 SAT_MARGIN = 2.0           # % below the ceiling that already counts as saturated
 UNREACHABLE_AFTER = 600.0  # s saturated with e > 0 -> the target is unreachable
 UNREACHABLE_LEAK = 600.0   # s: integrator decay time constant while unreachable
+# Which loops leak while unreachable. Temperature: yes — a target the heater
+# holds the tent above is not helped by more air (11-28). Humidity: no — the
+# room-air floor already raises a physically unreachable target, and what is
+# left is a capacity limit where more air still helps: night 2026-12-07/08,
+# 99 % blower held 52 % against 51 %, the leak dropped it to P only (50 %)
+# and RH* sat at 57 % for ten hours, the latch never clearing. Without a leak
+# the integrator just stops (anti-windup) and the cap decides the speed.
+UNREACHABLE_LEAKS = {"humi": False, "temp": True}
 # Setpoint ramp: target changes (day/night switch) reach the PID rate-limited —
 # but only in the LOADING direction (target down = more air needed). A target
 # going up relieves the loop and applies at once: ramping it made the cooling
@@ -68,7 +89,16 @@ RESET_STEP = {"humi": 1.0, "temp": 1.0}
 # While a target is unreachable the output is capped: more air past this
 # point only cools the tent and costs heater energy (night 2026-11-29: the
 # blower ran 60-100 % on P alone for a 47 % target the room air cannot give).
-UNREACHABLE_CAP = 50.0
+UNREACHABLE_CAP = 100.0   # 100 = no cap (50 throttled a target that 100 % still helped)
+# Day/night switch: hold the humidity integrator for a while instead of
+# resetting it. The light-off cool-down (4 °C in ~6 min) is a transient of the
+# measurement (RH* overshoots to ~66 %), not a change of the moisture load:
+# integrating it wound I up to 54 and held the blower at ~80 % for 45 min
+# (night 2026-12-02/03). Holding the pre-switch I is a bumpless first guess for
+# the new period; P still answers the spike. 0 = old behaviour (relieving step
+# resets I). The temperature loop keeps the reset (its I belongs to the old
+# cooling threshold, morning 2026-11-29).
+PERIOD_HOLD = {"humi": 900.0, "temp": 0.0}   # s
 
 
 @dataclass
@@ -86,6 +116,8 @@ class Pid:
     unreachable_leak: float = UNREACHABLE_LEAK
     unreachable: bool = False
     unreachable_cap: float = UNREACHABLE_CAP
+    leak: bool = True
+    hold_until: float | None = None
     _saturated_since: float | None = None
     _last_measurement: float | None = None
     _last_time: float | None = None
@@ -94,6 +126,7 @@ class Pid:
     def reset(self) -> None:
         self.integral = 0.0
         self.unreachable = False
+        self.hold_until = None
         self._saturated_since = None
         self._last_measurement = None
         self._last_time = None
@@ -117,6 +150,7 @@ class Pid:
             d = self.kd * (measurement - self._last_measurement) / dt
 
         span = self.ceiling - self.floor
+        holding = self.hold_until is not None and now < self.hold_until
         saturated_top = self.floor + p + self.integral + d >= self.ceiling - self.sat_margin
 
         # Unreachable target: pinned at the top with the error still positive
@@ -126,7 +160,9 @@ class Pid:
         # Latched until the error changes sign (the target is actually reached):
         # clearing it as soon as the leak pulls the output out of saturation
         # would refill the integrator and saw-tooth with the detection period.
-        if self.unreachable:
+        if holding:
+            self._saturated_since = None      # a held transient is no evidence
+        elif self.unreachable:
             if error <= 0:
                 self.unreachable = False
                 self._saturated_since = None
@@ -137,9 +173,14 @@ class Pid:
         else:
             self._saturated_since = None
 
-        if self.unreachable:
-            leak = dt / (self.unreachable_leak + dt) if dt > 0 else 0.0
-            candidate = self.integral * (1.0 - leak)
+        if holding:
+            candidate = self.integral
+        elif self.unreachable:
+            if self.leak:
+                leak = dt / (self.unreachable_leak + dt) if dt > 0 else 0.0
+                candidate = self.integral * (1.0 - leak)
+            else:
+                candidate = self.integral       # frozen: no wind-up, no decay
         else:
             candidate = self.integral + self.ki * error * dt
             # Saturation-aware integration at the top: no growth while the
@@ -160,7 +201,8 @@ class Pid:
         self._last_time = now
         self.terms = {"error": round(error, 2), "p": round(p, 2),
                       "i": round(self.integral, 2), "d": round(d, 2),
-                      "output": round(output, 1), "unreachable": self.unreachable}
+                      "output": round(output, 1), "unreachable": self.unreachable,
+                      "hold": holding}
         return output
 
 
@@ -212,6 +254,21 @@ class LowPass:
         return self.value
 
 
+class TempSplit:
+    """Temperature for the RH* conversion: slow part + gain x fast part."""
+
+    def __init__(self, tau: float = COMP_TAU, gain: float = COMP_GAIN):
+        self.slow = LowPass(tau)
+        self.gain = gain
+
+    def reset(self) -> None:
+        self.slow.reset()
+
+    def update(self, now: float, temp: float) -> float:
+        slow = self.slow.update(now, temp)
+        return slow + self.gain * (temp - slow)
+
+
 @dataclass
 class Decision:
     speed: float | None          # what the loops ask for (None = no data)
@@ -225,13 +282,18 @@ class SmartController:
     def __init__(self, gains: dict | None = None, write_interval: float = WRITE_INTERVAL,
                  min_delta: float = MIN_DELTA, stale_after: float = STALE_AFTER,
                  max_hold: float = MAX_HOLD, filter_tau: float = FILTER_TAU,
-                 ramp_rate: dict | None = None, reset_step: dict | None = None):
+                 ramp_rate: dict | None = None, reset_step: dict | None = None,
+                 period_hold: dict | None = None):
         gains = gains or DEFAULT_GAINS
         rates = RAMP_RATE if ramp_rate is None else ramp_rate
-        self.loops = {kind: Pid(**gains[kind]) for kind in ("humi", "temp")}
+        self.loops = {kind: Pid(**gains[kind], leak=UNREACHABLE_LEAKS[kind])
+                      for kind in ("humi", "temp")}
         self.filters = {kind: LowPass(filter_tau) for kind in ("humi", "temp")}
         self.ramps = {kind: SetpointRamp(rates.get(kind, 0)) for kind in ("humi", "temp")}
+        self.compensation = TempSplit()
         self.reset_step = RESET_STEP if reset_step is None else reset_step
+        self.period_hold = PERIOD_HOLD if period_hold is None else period_hold
+        self.period: str | None = None
         self.write_interval = write_interval
         self.min_delta = min_delta
         self.stale_after = stale_after
@@ -247,7 +309,14 @@ class SmartController:
         for loop in self.loops.values():
             loop.unreachable_cap = float(value)
 
+    def set_compensation(self, gain: float | None = None, tau: float | None = None) -> None:
+        if gain is not None:
+            self.compensation.gain = float(gain)
+        if tau is not None:
+            self.compensation.slow.tau = float(tau)
+
     def reset(self) -> None:
+        self.compensation.reset()
         for loop in self.loops.values():
             loop.reset()
         for lowpass in self.filters.values():
@@ -257,12 +326,17 @@ class SmartController:
         self.last_sent = None
         self.last_sent_at = None
         self.leader = None
+        self.period = None
 
     def step(self, now: float, last_frame_at: float | None,
-             measurements: dict, targets: dict) -> Decision:
-        """One control step. `measurements`/`targets`: {"humi": x, "temp": y}."""
+             measurements: dict, targets: dict, period: str | None = None) -> Decision:
+        """One control step. `measurements`/`targets`: {"humi": x, "temp": y};
+        `period`: "day"/"night" — a change starts the PERIOD_HOLD."""
         if last_frame_at is None or now - last_frame_at > self.stale_after:
             return Decision(None, False, "stale data: holding")
+        switched = period is not None and self.period is not None and period != self.period
+        if period is not None:
+            self.period = period
         demands = {}
         for kind, loop in self.loops.items():
             value, target = measurements.get(kind), targets.get(kind)
@@ -271,7 +345,11 @@ class SmartController:
             filtered = self.filters[kind].update(now, float(value))
             previous = self.ramps[kind].value
             effective = self.ramps[kind].update(now, float(target))
-            if previous is not None and effective - previous >= self.reset_step.get(kind, 1e9):
+            hold = self.period_hold.get(kind, 0.0)
+            if switched and hold > 0:
+                loop.hold_until = now + hold
+            elif (previous is not None and effective - previous >= self.reset_step.get(kind, 1e9)
+                  and not (loop.hold_until is not None and now < loop.hold_until)):
                 loop.reset_integral()
             demands[kind] = loop.step(now, filtered, effective)
             loop.terms["filtered"] = round(filtered, 2)

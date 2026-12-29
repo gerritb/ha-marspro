@@ -234,3 +234,113 @@ class ControllerTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TempSplitTest(unittest.TestCase):
+    def test_fast_swing_weighted(self):
+        split = smart.TempSplit(tau=300, gain=0.4)
+        split.update(0, 25.0)
+        # a step of +1.5 °C seen 10 s later: slow part barely moved
+        out = split.update(10, 26.5)
+        slow = 25.0 + 1.5 * 10 / 310
+        self.assertAlmostEqual(out, slow + 0.4 * (26.5 - slow), places=6)
+        self.assertLess(out, 25.7)
+
+    def test_slow_change_taken_in_full(self):
+        split = smart.TempSplit(tau=300, gain=0.4)
+        split.update(0, 25.0)
+        out = None
+        for t in range(10, 7200, 10):        # light-off: settles at 21 °C
+            out = split.update(t, 21.0)
+        self.assertAlmostEqual(out, 21.0, places=3)
+
+    def test_gain_one_is_raw(self):
+        split = smart.TempSplit(tau=300, gain=1.0)
+        split.update(0, 25.0)
+        self.assertEqual(split.update(10, 26.5), 26.5)
+
+    def test_controller_setter_and_reset(self):
+        ctl = smart.SmartController()
+        ctl.set_compensation(gain=0.5, tau=600)
+        self.assertEqual(ctl.compensation.gain, 0.5)
+        self.assertEqual(ctl.compensation.slow.tau, 600)
+        ctl.compensation.update(0, 25.0)
+        ctl.reset()
+        self.assertIsNone(ctl.compensation.slow.value)
+        self.assertEqual(ctl.compensation.update(5, 22.0), 22.0)  # restarts from the reading
+
+
+class PeriodHoldTest(unittest.TestCase):
+    def _ctl(self):
+        ctl = smart.SmartController(filter_tau=0, ramp_rate={"humi": 0, "temp": 0})
+        return ctl
+
+    def _run(self, ctl, t0, t1, humi, target, period):
+        for t in range(t0, t1, 10):
+            ctl.step(t, t, {"humi": humi, "temp": 20.0}, {"humi": target, "temp": 30.0},
+                     period=period)
+
+    def test_switch_holds_humidity_integrator(self):
+        ctl = self._ctl()
+        self._run(ctl, 0, 3000, 53.0, 52.0, "day")        # day load: I builds up
+        before = ctl.loops["humi"].integral
+        self.assertGreater(before, 10)
+        # lights off: target 52 -> 54 (relieving), RH* spikes to 62
+        self._run(ctl, 3000, 3000 + 600, 62.0, 54.0, "night")
+        loop = ctl.loops["humi"]
+        self.assertAlmostEqual(loop.integral, before)      # neither reset nor wound up
+        self.assertTrue(loop.terms["hold"])
+        self.assertGreater(loop.terms["output"], smart.FLOOR + 30)   # P still answers
+
+    def test_hold_expires(self):
+        ctl = self._ctl()
+        self._run(ctl, 0, 1000, 53.0, 52.0, "day")          # I ~ 20, far from saturation
+        held = ctl.loops["humi"].integral
+        self._run(ctl, 1000, 1000 + int(smart.PERIOD_HOLD["humi"]) + 600, 55.0, 54.0, "night")
+        self.assertGreater(ctl.loops["humi"].integral, held)
+        self.assertFalse(ctl.loops["humi"].terms["hold"])
+
+    def test_relieving_step_without_switch_still_resets(self):
+        ctl = self._ctl()
+        self._run(ctl, 0, 3000, 53.0, 52.0, "day")
+        self._run(ctl, 3000, 3010, 53.0, 54.0, "day")      # user raises the target
+        self.assertEqual(ctl.loops["humi"].integral, 0.0)
+
+    def test_temperature_loop_keeps_reset_on_switch(self):
+        ctl = self._ctl()
+        for t in range(0, 3000, 10):
+            ctl.step(t, t, {"humi": 50.0, "temp": 23.0}, {"humi": 54.0, "temp": 22.0},
+                     period="night")
+        self.assertGreater(ctl.loops["temp"].integral, 0)
+        ctl.step(3000, 3000, {"humi": 50.0, "temp": 23.0}, {"humi": 54.0, "temp": 26.0},
+                 period="day")
+        self.assertEqual(ctl.loops["temp"].integral, 0.0)
+
+    def test_no_period_given_is_old_behaviour(self):
+        ctl = self._ctl()
+        for t in range(0, 3000, 10):
+            ctl.step(t, t, {"humi": 53.0, "temp": 20.0}, {"humi": 52.0, "temp": 30.0})
+        ctl.step(3000, 3000, {"humi": 62.0, "temp": 20.0}, {"humi": 54.0, "temp": 30.0})
+        self.assertEqual(ctl.loops["humi"].integral, 0.0)
+
+
+class NightOf20261207Test(unittest.TestCase):
+    """99 % blower held RH* 52 against 51; the leak dropped the blower to P
+    only (50 %) and RH* sat at 57 for ten hours with the latch never clearing."""
+
+    def test_humidity_loop_holds_at_capacity_limit(self):
+        ctl = smart.SmartController(filter_tau=0, ramp_rate={"humi": 0, "temp": 0})
+        loop = ctl.loops["humi"]
+        self.assertFalse(loop.leak)
+        loop.integral = 70.0                       # wound up to ~99 %
+        out = None
+        for t in range(0, 3 * 3600, 10):           # RH* stays 1.3 above target
+            out = ctl.step(t, t, {"humi": 52.3, "temp": 20.0},
+                           {"humi": 51.0, "temp": 30.0}).speed
+        self.assertTrue(loop.unreachable)          # still flagged ...
+        self.assertGreater(out, 95)                # ... but the blower stays near max
+        self.assertAlmostEqual(loop.integral, 70.0, delta=1.0)
+
+    def test_temperature_loop_still_leaks(self):
+        ctl = smart.SmartController()
+        self.assertTrue(ctl.loops["temp"].leak)

@@ -21,8 +21,8 @@ from .const import (
     DEVICE_CB43,
     ENV_MODE_ACTUATORS,
 )
-from .actuators import async_set_config_field, cached_block, in_manual_mode
-from .smart import DEFAULT_GAINS, UNREACHABLE_CAP
+from .actuators import async_set_config_field, cached_block, in_manual_mode, time_period, with_time_period
+from .smart import COMP_GAIN, COMP_TAU, DEFAULT_GAINS, UNREACHABLE_CAP
 from .climate_config import TARGET_NUMBERS as CONFIG_NUMBERS, WRITABLE_TYPES, config_value
 from .entity import MarsProEntity
 
@@ -100,6 +100,15 @@ SMART_GAIN_RANGES = {
 }
 
 
+# Temperature used for the RH* conversion (smart.TempSplit): slow part in full,
+# fast part (heater pulses) weighted. suffix, label, default, min, max, step, unit
+SMART_COMPENSATION_NUMBERS = (
+    ("comp_gain", "Smart RH* Fast Temperature Weight", COMP_GAIN, 0.0, 1.0, 0.05, None),
+    ("comp_tau", "Smart RH* Temperature Time Constant", COMP_TAU, 0, 1800, 30,
+     UnitOfTime.SECONDS),
+)
+
+
 async def async_setup_entry(
     hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
@@ -131,12 +140,17 @@ async def async_setup_entry(
                     minimum, maximum, step, drop_zero,
                 ))
 
+        if "light" in actuators:
+            entities.append(MarsProLightTimerBrightness(state, dev))
+
         if dev["serial"] in state.get("smart", {}):
             for kind, kind_label in (("humi", "Humidity"), ("temp", "Temperature")):
                 for gain, (minimum, maximum, step) in SMART_GAIN_RANGES.items():
                     entities.append(MarsProSmartGain(state, dev, kind, kind_label, gain,
                                                      minimum, maximum, step))
             entities.append(MarsProSmartCap(state, dev))
+            for spec in SMART_COMPENSATION_NUMBERS:
+                entities.append(MarsProSmartCompensation(state, dev, *spec))
 
         for actuator in ENV_MODE_ACTUATORS:
             if actuator not in actuators:
@@ -443,6 +457,113 @@ class MarsProSmartCap(MarsProEntity, RestoreNumber):
         controller = self._state["smart"].get(self._serial)
         if controller is not None:
             controller.set_unreachable_cap(self._value)
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        last = await self.async_get_last_number_data()
+        if last is not None and last.native_value is not None:
+            self._value = float(last.native_value)
+        self._apply()
+
+    @property
+    def native_value(self):
+        return self._value
+
+    @property
+    def available(self):
+        return True
+
+    async def async_set_native_value(self, value: float) -> None:
+        self._value = float(value)
+        self._apply()
+        self.async_write_ha_state()
+
+
+class MarsProLightTimerBrightness(MarsProEntity, NumberEntity):
+    """Lamp brightness during its Timer schedule (`timePeriod[0].brightness`).
+
+    This is what the lamp runs at in Timer mode — the light entity's slider
+    sets the Manual level instead. Other fields and periods stay untouched.
+    """
+
+    _attr_mode = NumberMode.SLIDER
+    _attr_icon = "mdi:brightness-6"
+    _attr_native_min_value = 0
+    _attr_native_max_value = 100
+    _attr_native_step = 1
+    _attr_native_unit_of_measurement = "%"
+
+    def __init__(self, state: dict, device_info: dict):
+        self._state = state
+        self._serial = device_info["serial"]
+        self._model = device_info["model"]
+        self._attr_unique_id = f"marspro_{self._serial}_light_timer_brightness"
+        self._attr_name = f"{device_info['name']} Light Timer Brightness"
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, self._serial)},
+            name=device_info["name"],
+            model=device_info["productType"],
+            manufacturer="Mars Hydro",
+        )
+
+    @property
+    def native_value(self):
+        period = time_period(cached_block(self._state, self._serial, ["device", "light"]))
+        if not period or period.get("brightness") is None:
+            return None
+        try:
+            return int(period["brightness"])
+        except (TypeError, ValueError):
+            return None
+
+    @property
+    def available(self):
+        return self._serial in self._state["live_data"]
+
+    async def async_set_native_value(self, value: float) -> None:
+        level = int(round(value))
+        self._check_sent(await async_set_config_field(
+            self.hass, self._state, self._serial, self._model, ["device", "light"],
+            transform=lambda block: with_time_period(block, 0, brightness=level),
+            require_current=True,
+        ))
+
+
+class MarsProSmartCompensation(MarsProEntity, RestoreNumber):
+    """How RH* is computed: weight of fast temperature swings, and what counts
+    as fast (smart.TempSplit). 1 / 0 s = the raw temperature."""
+
+    _attr_mode = NumberMode.BOX
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_icon = "mdi:thermometer-water"
+
+    def __init__(self, state: dict, device_info: dict, suffix: str, label: str,
+                 default: float, minimum: float, maximum: float, step: float, unit):
+        self._state = state
+        self._serial = device_info["serial"]
+        self._suffix = suffix
+        self._value = default
+        self._attr_unique_id = f"marspro_{self._serial}_smart_{suffix}"
+        self._attr_name = f"{device_info['name']} {label}"
+        self._attr_native_min_value = minimum
+        self._attr_native_max_value = maximum
+        self._attr_native_step = step
+        self._attr_native_unit_of_measurement = unit
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, self._serial)},
+            name=device_info["name"],
+            model=device_info["productType"],
+            manufacturer="Mars Hydro",
+        )
+
+    def _apply(self) -> None:
+        controller = self._state["smart"].get(self._serial)
+        if controller is None:
+            return
+        if self._suffix == "comp_gain":
+            controller.set_compensation(gain=self._value)
+        else:
+            controller.set_compensation(tau=self._value)
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()

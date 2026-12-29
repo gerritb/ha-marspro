@@ -82,6 +82,22 @@ def change_for_hvac_mode(mode: str, last_preset: str | None = None):
     raise ValueError(f"unsupported HVAC mode {mode!r}")
 
 
+def smart_on_hvac_mode(mode: str, smart_running: bool, smart_resume: bool) -> str:
+    """What choosing an HVAC mode does to Smart (HA PID).
+
+    "keep": Auto while Smart runs — Smart *is* an Auto preset, so clicking the
+    active mode changes nothing (it used to stop Smart and restore the old
+    controller preset). "resume": Auto (or turn_on) after Off / Fan only that
+    interrupted a running Smart. "controller": anything else — Smart stays
+    off and the controller's own mode is written.
+    """
+    if mode == HVAC_AUTO and smart_running:
+        return "keep"
+    if mode == HVAC_AUTO and smart_resume:
+        return "resume"
+    return "controller"
+
+
 def change_for_preset(name: str):
     if name not in FAN_MODE_TO_VALUE:
         raise ValueError(f"unknown preset {name!r}")
@@ -172,5 +188,101 @@ def cooling_threshold(target, deadband):
     try:
         band = float(deadband) if deadband is not None else 1.0
         return float(target) + band
+    except (TypeError, ValueError):
+        return None
+
+
+# --- Psychrometrics --------------------------------------------------------------
+# Relative humidity is the wrong controlled variable when temperature moves:
+# every heater pulse (+1.5 K in ~1 min) drops RH by ~3 %RH with no change in
+# water content, and the light-off cooling at night raises it by ~4 %RH. The
+# humidity loop therefore works on "RH at the target temperature" (RH*): the
+# relative humidity the tent's actual water content would have if the air were
+# at the temperature target. At target temperature RH* == RH, so the user's
+# setpoint and the gains keep their meaning.
+
+
+def saturation_pressure(temp_c: float) -> float:
+    """Saturation vapour pressure over water in hPa (Magnus, Sonntag 1990)."""
+    import math
+    return 6.112 * math.exp(17.62 * temp_c / (243.12 + temp_c))
+
+
+def absolute_humidity(temp_c, rh):
+    """Water vapour density in g/m³, or None."""
+    try:
+        temp_c, rh = float(temp_c), float(rh)
+    except (TypeError, ValueError):
+        return None
+    vapour = saturation_pressure(temp_c) * rh / 100.0           # hPa
+    return 216.7 * vapour / (273.15 + temp_c)
+
+
+def day_cycle_on(minute_of_day: float, on_minutes, off_minutes, is_day: bool) -> bool:
+    """Whether a day-cycled device should run now. Off at night; during the
+    day `on` minutes on, `off` minutes off, the period aligned to midnight."""
+    try:
+        on, off = float(on_minutes), float(off_minutes)
+    except (TypeError, ValueError):
+        return False
+    if not is_day or on <= 0:
+        return False
+    if off <= 0:
+        return True
+    return (float(minute_of_day) % (on + off)) < on
+
+
+def dehumidifier_step(is_on: bool, held_s: float, measured, target,
+                      on_above, off_below, min_on_s, min_off_s):
+    """Two-point control of a dehumidifier on RH* — a second humidity stage
+    beside the blower.
+
+    On once `measured` exceeds target + on_above, off once it falls below
+    target - off_below; a change waits until the device has held its state
+    for min_on_s (on) / min_off_s (off), for the compressor. `held_s` is how
+    long it has been in its present state. Returns (want_on, reason).
+    Without a reading or target the state is kept.
+    """
+    if measured is None or target is None:
+        return is_on, "holding (no reading)"
+    measured, target = float(measured), float(target)
+    if is_on:
+        limit = target - float(off_below)
+        if measured >= limit:
+            return True, f"on: RH* {measured:.1f} not below {limit:.1f}"
+        if held_s < float(min_on_s):
+            left = (float(min_on_s) - held_s) / 60
+            return True, f"on: minimum on time ({left:.0f} min left)"
+        return False, f"off: RH* {measured:.1f} below {limit:.1f}"
+    limit = target + float(on_above)
+    if measured <= limit:
+        return False, f"off: RH* {measured:.1f} not above {limit:.1f}"
+    if held_s < float(min_off_s):
+        left = (float(min_off_s) - held_s) / 60
+        return False, f"off: minimum off time ({left:.0f} min left)"
+    return True, f"on: RH* {measured:.1f} above {limit:.1f}"
+
+
+def rh_at(temp_c, rh, reference_c):
+    """RH the same air (same water content) would have at `reference_c`."""
+    try:
+        temp_c, rh, reference_c = float(temp_c), float(rh), float(reference_c)
+    except (TypeError, ValueError):
+        return None
+    vapour = saturation_pressure(temp_c) * rh / 100.0
+    # Same vapour density: e/T constant  ->  e_ref = e * T_ref / T
+    vapour_ref = vapour * (273.15 + reference_c) / (273.15 + temp_c)
+    return 100.0 * vapour_ref / saturation_pressure(reference_c)
+
+
+def reachable_floor(room_temp, room_rh, reference_c, margin):
+    """Lowest RH* ventilation can reach: the room air's RH* plus a margin
+    (the plants keep adding water, so the tent never quite gets to room air).
+    None when the room sensor is unknown."""
+    room = rh_at(room_temp, room_rh, reference_c)
+    if room is None:
+        return None
+    try:
+        return room + float(margin)
     except (TypeError, ValueError):
         return None

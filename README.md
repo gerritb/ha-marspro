@@ -154,6 +154,37 @@ controller's temperature deadband* (as the controller's own environmental modes 
 setpoint is written, never the heater's mode. Keep the deadband larger than the heater's own
 overshoot (a Generic Thermostat overshoots by its hot tolerance).
 
+### Day cycle device
+
+A separate on/off device, such as an air pump, can run in a cycle during the day period only. Choose it
+in the same **Configure** dialog with its on and off minutes (default 10 / 50). Cycles are
+aligned to midnight, so 10 / 50 means the first 10 minutes of every hour. At night, or while the
+controller's day/night flag is unknown, the device is off. The state is only written when the
+cycle changes (and once after a start), so switching the device by hand holds until the next
+edge. The climate entity shows `day_cycle_on` and `day_cycle_sync`.
+
+### Dehumidifier (second humidity stage)
+
+A dehumidifier in the tent can be switched by Smart as a second stage beside the blower. Choose
+its power switch in the **Configure** dialog. Put the device itself in a continuous (always dry)
+mode: Smart only switches it on and off, using the controller's RH* rather than the device's own
+sensor. That sensor sits in the unit and reads its own exhaust; in one tent it read 10 % above
+and 14 % below the controller, depending on whether the compressor ran.
+
+- It is **two-point control with minimum times**. It switches on once RH* is above the humidity
+  target by *on above* (default 1 %) and off once it is below the target by *off below*
+  (default 2 %). A change waits for the minimum on time (15 min) or minimum off time (10 min),
+  which protects the compressor.
+- The time held is taken from the entity's last change, so switching the device by hand also
+  starts the minimum time. The input is the humidity loop's filtered RH*, so sensor noise does
+  not switch it.
+- The blower PI stays the fine stage: switching the dehumidifier is a step disturbance that its
+  integrator takes up. A dehumidifier releases its power draw plus the latent heat as warmth
+  (several hundred watts), so while it runs the tent heater has less to do.
+- When Smart is switched off, the dehumidifier is switched on and left to its own mode. On a
+  reload or shutdown it is left as it is. The climate entity shows `dehumidifier_on`,
+  `dehumidifier_reason` and `dehumidifier_sync`.
+
 ### Smart (HA PID) preset
 
 Choosing the climate preset **Smart (HA PID)** lets Home Assistant regulate instead of the
@@ -168,14 +199,36 @@ ratchets.
   the blower settings it had before; if it was in Manual, the controller's Temp & Humidity mode
   with a fixed 70 % high speed takes over. Changing the blower mode in the app makes Smart stand
   down. If Home Assistant crashes, the blower keeps its last Smart speed.
+  Choosing **Auto** while Smart runs changes nothing (Smart is an Auto preset). After **Off** or
+  **Fan only** interrupted Smart, Auto (or turning the entity on) brings Smart back, not the old
+  controller preset. Whenever Smart is switched off by something other than a restart, a
+  notification says why; it disappears when Smart starts again.
 - **Saturation and day/night:** while the blower is (practically) at 100 % and it is still too humid
   or warm, the integrator does not grow. If that lasts 10 minutes the target is flagged
-  *unreachable* (attribute and log) and the integrator decays (τ 10 min), so the loop falls back to
-  P-only instead of holding 100 % for hours; while unreachable the output is also capped at
-  `number.<device>_smart_unreachable_cap` (default 50 %) — past that, more air only cools the tent.
+  *unreachable* (attribute and log). For temperature the integrator then decays (τ 10 min), so
+  the loop falls back to P-only instead of cooling against the heater for hours; for humidity it
+  is only frozen (more air still helps a capacity limit, and the room-air floor already handles a
+  physically unreachable target); while unreachable the output is also capped at
+  `number.<device>_smart_unreachable_cap` (default 100 % = no cap).
   Target changes that ask for **more** air (the day → night switch) are ramped (0.2 %RH/min,
   0.1 °C/min); changes that ask for **less** (night → day) apply at once and reset the loop's
   integrator, so the cooling threshold moves together with the heater's setpoint.
+- **Humidity is measured at the target temperature.** The loop uses RH\* — the relative
+  humidity the tent's actual water content would have at the current temperature target — so a
+  heater pulse (−3 %RH in a minute) or the light-off cooling (+4 %RH) no longer looks like a
+  humidity change. At target temperature RH\* equals RH; the card still shows the raw value.
+  The temperature used for that conversion takes slow changes in full but fast ones only partly
+  (low-pass τ = 180 s, fast part × 0.4): the probe's thermistor sees a heater pulse far more
+  strongly than its RH element, and the raw temperature turned every pulse into an RH\* spike and
+  a blower burst. Tunable via `number.<device>_smart_rh_fast_temperature_weight` (1 = raw) and
+  `number.<device>_smart_rh_temperature_time_constant`; the value in use is the
+  `humidity_compensation_temp` attribute of the Smart demand sensor.
+- **Reachable target (room sensors).** Ventilation cannot make the tent drier than the air it
+  draws in. With a room temperature and humidity sensor configured (**Configure** on the
+  integration), the target Smart regulates to is raised to the room air's RH\* plus a margin
+  (default 3 %) whenever the requested one is out of reach — e.g. 47 % at 20 °C at night when the
+  room air itself is 47 %. The demand sensor shows `humidity_requested`, `humidity_reachable_floor`,
+  `humidity_effective_target` and `humidity_rh_at_target_temp`.
 - **Tuning:** `number.<device>_smart_humidity_kp/ki/kd` and `…_smart_temperature_kp/ki/kd`
   (configuration entities, kept across restarts). Kp = % speed per %RH or °C above target,
   Ki = the same per second, Kd = % per (unit/s). Defaults: humidity 10 / 0.02 / 0,
@@ -245,6 +298,12 @@ automation:
         data:
           humidity: "{{ 60 if trigger.id == 'day' else 50 }}"
 ```
+
+**Light schedule.** The day window above picks the day or night *targets*; the lamp itself follows
+its own Timer schedule. Both are in Home Assistant: `time.<device>_light_on` / `_light_off` and
+`number.<device>_light_timer_brightness` (the brightness during the timer phase — the light
+entity's slider sets the Manual level instead). With `switch.<device>_light_follows_day_window`
+on (default), changing Day Start/End also moves the light timer, so lamp and targets stay in step.
 
 `Manual` is encoded by the *absence* of `modeType`, which is why the integration drops the field
 instead of writing 0.

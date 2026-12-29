@@ -6,7 +6,28 @@ import voluptuous as vol
 from homeassistant import config_entries
 from homeassistant.core import callback
 from homeassistant.helpers import selector
-from .const import CONF_HEATER, DOMAIN
+from .const import (
+    CONF_CYCLE_ENTITY,
+    CONF_CYCLE_OFF,
+    CONF_CYCLE_ON,
+    CONF_DEHUM_ENTITY,
+    CONF_DEHUM_MIN_OFF,
+    CONF_DEHUM_MIN_ON,
+    CONF_DEHUM_OFF_BELOW,
+    CONF_DEHUM_ON_ABOVE,
+    CONF_HEATER,
+    CONF_ROOM_HUMI,
+    CONF_ROOM_MARGIN,
+    CONF_ROOM_TEMP,
+    DEFAULT_CYCLE_OFF,
+    DEFAULT_CYCLE_ON,
+    DEFAULT_DEHUM_MIN_OFF,
+    DEFAULT_DEHUM_MIN_ON,
+    DEFAULT_DEHUM_OFF_BELOW,
+    DEFAULT_DEHUM_ON_ABOVE,
+    DEFAULT_ROOM_MARGIN,
+    DOMAIN,
+)
 from .api import MarsProAPI, AuthError
 
 
@@ -107,17 +128,68 @@ class MarsProOptionsFlow(config_entries.OptionsFlow):
 
     async def async_step_init(self, user_input=None):
         if user_input is not None:
-            data = {k: v for k, v in user_input.items() if k == CONF_HEATER}
+            keep = (CONF_HEATER, CONF_ROOM_TEMP, CONF_ROOM_HUMI, CONF_ROOM_MARGIN,
+                    CONF_CYCLE_ENTITY, CONF_CYCLE_ON, CONF_CYCLE_OFF,
+                    CONF_DEHUM_ENTITY, CONF_DEHUM_ON_ABOVE, CONF_DEHUM_OFF_BELOW,
+                    CONF_DEHUM_MIN_ON, CONF_DEHUM_MIN_OFF)
+            data = {k: v for k, v in user_input.items() if k in keep and v not in (None, "")}
             if not data.get(CONF_HEATER):
                 data.pop(CONF_HEATER, None)   # cleared: no heater coordination
             return self.async_create_entry(data=data)
 
         options = self.config_entry.options
-        heater = options.get(CONF_HEATER)
+
+        def suggested(key):
+            value = options.get(key)
+            return {"suggested_value": value} if value else None
+
         schema = vol.Schema({
-            vol.Optional(
-                CONF_HEATER,
-                description={"suggested_value": heater} if heater else None,
-            ): selector.EntitySelector(selector.EntitySelectorConfig(domain="climate")),
+            vol.Optional(CONF_HEATER, description=suggested(CONF_HEATER)):
+                selector.EntitySelector(selector.EntitySelectorConfig(domain="climate")),
+            vol.Optional(CONF_ROOM_TEMP, description=suggested(CONF_ROOM_TEMP)):
+                selector.EntitySelector(selector.EntitySelectorConfig(
+                    domain="sensor", device_class="temperature")),
+            vol.Optional(CONF_ROOM_HUMI, description=suggested(CONF_ROOM_HUMI)):
+                selector.EntitySelector(selector.EntitySelectorConfig(
+                    domain="sensor", device_class="humidity")),
+            vol.Required(CONF_ROOM_MARGIN,
+                         default=options.get(CONF_ROOM_MARGIN, DEFAULT_ROOM_MARGIN)):
+                selector.NumberSelector(selector.NumberSelectorConfig(
+                    min=0, max=20, step=0.5, unit_of_measurement="%",
+                    mode=selector.NumberSelectorMode.BOX)),
+            vol.Optional(CONF_CYCLE_ENTITY, description=suggested(CONF_CYCLE_ENTITY)):
+                selector.EntitySelector(selector.EntitySelectorConfig(
+                    domain=["switch", "input_boolean", "light", "fan"])),
+            vol.Required(CONF_CYCLE_ON, default=options.get(CONF_CYCLE_ON, DEFAULT_CYCLE_ON)):
+                selector.NumberSelector(selector.NumberSelectorConfig(
+                    min=1, max=720, step=1, unit_of_measurement="min",
+                    mode=selector.NumberSelectorMode.BOX)),
+            vol.Required(CONF_CYCLE_OFF, default=options.get(CONF_CYCLE_OFF, DEFAULT_CYCLE_OFF)):
+                selector.NumberSelector(selector.NumberSelectorConfig(
+                    min=0, max=720, step=1, unit_of_measurement="min",
+                    mode=selector.NumberSelectorMode.BOX)),
+            vol.Optional(CONF_DEHUM_ENTITY, description=suggested(CONF_DEHUM_ENTITY)):
+                selector.EntitySelector(selector.EntitySelectorConfig(
+                    domain=["switch", "input_boolean", "humidifier", "fan"])),
+            vol.Required(CONF_DEHUM_ON_ABOVE,
+                         default=options.get(CONF_DEHUM_ON_ABOVE, DEFAULT_DEHUM_ON_ABOVE)):
+                selector.NumberSelector(selector.NumberSelectorConfig(
+                    min=0, max=10, step=0.5, unit_of_measurement="%",
+                    mode=selector.NumberSelectorMode.BOX)),
+            vol.Required(CONF_DEHUM_OFF_BELOW,
+                         default=options.get(CONF_DEHUM_OFF_BELOW, DEFAULT_DEHUM_OFF_BELOW)):
+                selector.NumberSelector(selector.NumberSelectorConfig(
+                    min=0, max=10, step=0.5, unit_of_measurement="%",
+                    mode=selector.NumberSelectorMode.BOX)),
+            vol.Required(CONF_DEHUM_MIN_ON,
+                         default=options.get(CONF_DEHUM_MIN_ON, DEFAULT_DEHUM_MIN_ON)):
+                selector.NumberSelector(selector.NumberSelectorConfig(
+                    min=3, max=120, step=1, unit_of_measurement="min",
+                    mode=selector.NumberSelectorMode.BOX)),
+            vol.Required(CONF_DEHUM_MIN_OFF,
+                         default=options.get(CONF_DEHUM_MIN_OFF, DEFAULT_DEHUM_MIN_OFF)):
+                selector.NumberSelector(selector.NumberSelectorConfig(
+                    min=3, max=120, step=1, unit_of_measurement="min",
+                    mode=selector.NumberSelectorMode.BOX)),
         })
         return self.async_show_form(step_id="init", data_schema=schema)

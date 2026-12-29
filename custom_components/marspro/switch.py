@@ -16,6 +16,8 @@ from .const import (
     PS4_OUTPUTS,
 )
 from .actuators import async_set_config_field, async_set_outlet, cached_block, in_manual_mode
+from homeassistant.const import EntityCategory
+from homeassistant.helpers.restore_state import RestoreEntity
 from .entity import MarsProEntity
 
 _LOGGER = logging.getLogger(__name__)
@@ -41,6 +43,8 @@ async def async_setup_entry(
                 entities.append(MarsProPowerSwitch(state, dev, act_name, label))
             if act_name in AUTO_SPEED_ACTUATORS:
                 entities.append(MarsProAutoSpeedSwitch(state, dev, act_name, label))
+        if "light" in actuators:
+            entities.append(MarsProLightFollowSwitch(state, dev))
         # Switch général (outlet.masterOn) — « réveille » l'iHub après coupure
         entities.append(MarsProMasterSwitch(state, dev))
 
@@ -353,3 +357,59 @@ class MarsProAutoSpeedSwitch(MarsProEntity, SwitchEntity):
             {"maxSpeed": self._fixed_speed()},
             require_current=True,
         ))
+
+
+class MarsProLightFollowSwitch(MarsProEntity, SwitchEntity, RestoreEntity):
+    """The lamp's Timer schedule follows Day Start/End (default on).
+
+    The day window chooses the day/night targets, the light timer switches
+    the lamp — two settings on the controller. With this on, changing Day
+    Start/End in Home Assistant writes the same times to the light timer, so
+    lamp and targets cannot drift apart. Turning it on syncs them at once.
+    """
+
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_icon = "mdi:link-variant"
+
+    def __init__(self, state: dict, device_info: dict):
+        self._state = state
+        self._serial = device_info["serial"]
+        self._model = device_info["model"]
+        self._attr_unique_id = f"marspro_{self._serial}_light_follows_day_window"
+        self._attr_name = f"{device_info['name']} Light Follows Day Window"
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, self._serial)},
+            name=device_info["name"],
+            model=device_info["productType"],
+            manufacturer="Mars Hydro",
+        )
+
+    def _set(self, on: bool) -> None:
+        self._state.setdefault("light_follow", {})[self._serial] = on
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        last = await self.async_get_last_state()
+        self._set(last.state != "off" if last is not None else True)
+
+    @property
+    def is_on(self) -> bool:
+        return self._state.get("light_follow", {}).get(self._serial, True)
+
+    @property
+    def available(self):
+        return True
+
+    async def async_turn_on(self, **kwargs):
+        self._set(True)
+        self.async_write_ha_state()
+        window = cached_block(self._state, self._serial, ["target", "dayTime"]) or {}
+        from .time import async_write_light_timer
+        for field in ("startTime", "endTime"):
+            if window.get(field) is not None:
+                self._check_sent(await async_write_light_timer(
+                    self.hass, self._state, self._serial, self._model, field, int(window[field])))
+
+    async def async_turn_off(self, **kwargs):
+        self._set(False)
+        self.async_write_ha_state()

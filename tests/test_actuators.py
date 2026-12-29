@@ -120,6 +120,32 @@ class SetConfigFieldTest(unittest.TestCase):
         self.assertFalse(actuators.in_manual_mode({"modeType": 13}))
         self.assertFalse(actuators.in_manual_mode(None))  # unknown, not manual
 
+    def test_light_timer_edit_keeps_everything_else(self):
+        # Mabel's light block, as captured 2026-11-25.
+        light = {"mLevel": 55, "mOnOff": 1, "modeType": 1,
+                 "ppfdMaxBrightness": 100, "ppfdMinBrightness": 10,
+                 "ppfdPeriod": [{"brightness": 20, "enabled": 1, "endTime": 72000,
+                                 "startTime": 28800, "weekmask": 127}],
+                 "timePeriod": [{"brightness": 51, "enabled": 1, "endTime": 3600,
+                                 "startTime": 25200, "weekmask": 127}]}
+        mqtt = FakeMqtt({"method": "getConfigFile", "data": {"configFile": {"device": {"light": light}}}})
+        state = {"mqtt": mqtt, "live_data": {}}
+        ok = asyncio.run(actuators.async_set_config_field(
+            FakeHass(), state, "S", "CB43", ["device", "light"], require_current=True,
+            transform=lambda b: actuators.with_time_period(b, 0, startTime=57600, endTime=14400)))
+        self.assertTrue(ok)
+        sent = mqtt.published[-1][1]["light"]
+        self.assertEqual(sent["timePeriod"], [{"brightness": 51, "enabled": 1, "endTime": 14400,
+                                               "startTime": 57600, "weekmask": 127}])
+        self.assertEqual(sent["ppfdPeriod"], light["ppfdPeriod"])
+        self.assertEqual(sent["modeType"], 1)
+        self.assertEqual(light["timePeriod"][0]["startTime"], 25200)   # source not mutated
+
+    def test_with_time_period_creates_missing_entry(self):
+        block = actuators.with_time_period({"mLevel": 50}, 0, brightness=60)
+        self.assertEqual(block["timePeriod"], [{"enabled": 1, "weekmask": 127, "brightness": 60}])
+        self.assertIsNone(actuators.time_period({"timePeriod": []}))
+
     def test_no_connection(self):
         self.assertFalse(self.run_set({"mqtt": None}, changes={"mOnOff": 1}))
 

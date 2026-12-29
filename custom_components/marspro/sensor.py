@@ -283,6 +283,8 @@ class MarsProSmartDemandSensor(MarsProEntity, SensorEntity):
         for kind in ("humi", "temp"):
             for key, value in (status.get(kind) or {}).items():
                 flat[f"{kind}_{key}"] = value
+        for key, value in (status.get("humidity") or {}).items():
+            flat[f"humidity_{key}"] = value
         return flat
 
     @property

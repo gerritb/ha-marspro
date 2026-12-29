@@ -77,6 +77,33 @@ def cached_block(state: dict, serial: str, key_path: list) -> dict | None:
     return _object_at(_cached_reply(state, serial), key_path)
 
 
+def with_time_period(block: dict, index: int = 0, **fields) -> dict:
+    """Copy of an actuator block with fields of `timePeriod[index]` changed.
+
+    The light's Timer schedule is a list of periods
+    (`{"enabled", "startTime", "endTime", "weekmask", "brightness"}`); only the
+    requested fields of one entry change, every other entry and field stays.
+    A missing list/entry is created as an enabled, every-day period.
+    """
+    new = dict(block)
+    periods = [dict(p) if isinstance(p, dict) else {} for p in (block.get("timePeriod") or [])]
+    while len(periods) <= index:
+        periods.append({"enabled": 1, "weekmask": 127})
+    periods[index].update({k: v for k, v in fields.items() if v is not None})
+    new["timePeriod"] = periods
+    return new
+
+
+def time_period(block: dict | None, index: int = 0) -> dict | None:
+    """Entry `index` of an actuator's Timer schedule, or None."""
+    if not isinstance(block, dict):
+        return None
+    periods = block.get("timePeriod")
+    if isinstance(periods, list) and len(periods) > index and isinstance(periods[index], dict):
+        return periods[index]
+    return None
+
+
 def in_manual_mode(block: dict | None) -> bool:
     """True when an actuator block is known and in Manual mode.
 
@@ -161,7 +188,8 @@ async def async_set_config_field(hass, state: dict, serial: str, model: str,
                                  drop: tuple = (), refresh: bool = True,
                                  require_current: bool = False,
                                  sub_key: str | None = None,
-                                 strict: bool = False) -> bool:
+                                 strict: bool = False,
+                                 transform=None) -> bool:
     """Write ``changes`` at ``keyPath`` while preserving every other field.
 
     ``drop`` names fields to remove, which is how "off" is expressed on this
@@ -239,6 +267,10 @@ async def async_set_config_field(hass, state: dict, serial: str, model: str,
     target.update(changes or {})
     for field in drop:
         target.pop(field, None)
+    if transform is not None:
+        # Edits that are not a flat field change (e.g. one entry of a list),
+        # applied to the freshly read object so nothing else is lost.
+        payload_object = transform(payload_object)
 
     command = {
         "pid": serial,
